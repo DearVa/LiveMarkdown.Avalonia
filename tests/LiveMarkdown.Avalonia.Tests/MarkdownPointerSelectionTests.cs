@@ -1377,14 +1377,19 @@ public class MarkdownPointerSelectionTests
 
     private sealed class TestMarkdownRenderer : MarkdownRenderer
     {
+        private readonly MarkdownTextBlock[] declaredBlocks;
+
         public TestMarkdownRenderer(params MarkdownTextBlock[] blocks)
         {
-            var panel = (Panel)VisualChildren[0];
+            declaredBlocks = blocks;
+            var panel = (Panel)Content!;
             foreach (var block in blocks)
             {
                 panel.Children.Add(block);
             }
         }
+
+        public override IEnumerable<MarkdownTextBlock> EnumerateTextBlocks() => declaredBlocks;
 
         protected override Type StyleKeyOverride => typeof(MarkdownRenderer);
     }

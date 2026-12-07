@@ -1,4 +1,6 @@
-﻿using Avalonia.Controls;
+using System.Globalization;
+using Avalonia.Controls;
+using Markdig.Extensions.TaskLists;
 using Markdig.Syntax;
 
 namespace LiveMarkdown.Avalonia;
@@ -11,10 +13,14 @@ public class ListBlockNode : BlockNode<ListBlock>
     /// <summary>
     /// Gets the control that displays the list.
     /// </summary>
-    public override Control Control => grid;
+    public override Control Control { get; }
 
     private readonly MarkdownListGrid grid;
-    private readonly MarkdownRenderer.BlocksProxy proxy;
+
+    /// <summary>
+    /// The proxy that manages the list's marker controls and child item nodes.
+    /// </summary>
+    protected readonly MarkdownRenderer.BlocksProxy proxy;
 
     /// <summary>
     /// Initializes a new list block node.
@@ -23,6 +29,23 @@ public class ListBlockNode : BlockNode<ListBlock>
     {
         grid = new MarkdownListGrid { Classes = { "ListBlock" } };
         proxy = new MarkdownRenderer.BlocksProxy(grid.Children);
+        Control = new MarkdownList
+        {
+            Classes = { "ListBlock" },
+            Content = grid
+        };
+    }
+
+    /// <inheritdoc />
+    public override IEnumerable<MarkdownTextBlock> EnumerateTextBlocks()
+    {
+        for (var i = 0; i < proxy.Count; i++)
+        {
+            foreach (var textBlock in proxy[i].EnumerateTextBlocks())
+            {
+                yield return textBlock;
+            }
+        }
     }
 
     /// <inheritdoc />
@@ -37,16 +60,24 @@ public class ListBlockNode : BlockNode<ListBlock>
     {
         if (listBlock.Count == 0) return false;
 
-        var number = 1;
+        var listControl = (MarkdownList)Control;
+        listControl.IsOrdered = listBlock.IsOrdered;
+        listControl.IsLoose = listBlock.IsLoose;
+
+        var number = listBlock.IsOrdered &&
+            int.TryParse(listBlock.OrderedStart, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedStart)
+            ? parsedStart
+            : 1;
         for (var i = 0; i < listBlock.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             var itemBlock = listBlock[i];
+            var isTaskItem = IsTaskListItem(itemBlock);
             var numberIndex = i * 2;
             
-            TextBlock itemControl;
-            if (proxy.Count > numberIndex && proxy[numberIndex].Control is TextBlock existingItemControl)
+            MarkdownListMarker itemControl;
+            if (proxy.Count > numberIndex && proxy[numberIndex].Control is MarkdownListMarker existingItemControl)
             {
                 // existing item block node, update it
                 itemControl = existingItemControl;
@@ -54,7 +85,7 @@ public class ListBlockNode : BlockNode<ListBlock>
             else
             {
                 // create a new item block node
-                itemControl = new TextBlock
+                itemControl = new MarkdownListMarker
                 {
                     Classes = { listBlock.IsOrdered ? "ListBlockNumber" : "ListBlockBullet" },
                 };
@@ -73,13 +104,16 @@ public class ListBlockNode : BlockNode<ListBlock>
 
             Grid.SetRow(itemControl, i);
             Grid.SetColumn(itemControl, 0);
-            if (listBlock.IsOrdered)
+            itemControl.IsOrdered = listBlock.IsOrdered;
+            itemControl.Number = number++;
+            itemControl.Level = (listBlock.Column / 2) % 4;
+            itemControl.IsTaskItem = isTaskItem;
+            itemControl.Classes.Set("ListBlockNumber", listBlock.IsOrdered);
+            itemControl.Classes.Set("ListBlockBullet", !listBlock.IsOrdered);
+            itemControl.Classes.Set("TaskListItem", isTaskItem);
+            if (!listBlock.IsOrdered)
             {
-                itemControl.Text = $"{number++}.";
-            }
-            else
-            {
-                itemControl.Classes.EnsureClassName("Level", (listBlock.Column / 2) % 4);
+                itemControl.Classes.EnsureClassName("Level", itemControl.Level);
             }
 
             // item part
@@ -114,5 +148,11 @@ public class ListBlockNode : BlockNode<ListBlock>
         }
 
         return true;
+    }
+
+    private static bool IsTaskListItem(Block itemBlock)
+    {
+        return itemBlock is ListItemBlock { Count: > 0 } listItem &&
+            listItem[0] is ParagraphBlock { Inline.FirstChild: TaskList };
     }
 }

@@ -7,10 +7,52 @@ using Avalonia.Threading;
 namespace LiveMarkdown.Avalonia;
 
 /// <summary>
+/// Represents the loading state of an <see cref="Image"/> managed by <see cref="AsyncImageLoader"/>.
+/// </summary>
+public enum AsyncImageLoadState
+{
+    /// <summary>
+    /// No image source is currently assigned.
+    /// </summary>
+    None,
+
+    /// <summary>
+    /// The image is currently being fetched or decoded.
+    /// </summary>
+    Loading,
+
+    /// <summary>
+    /// The image loaded and decoded successfully.
+    /// </summary>
+    Loaded,
+
+    /// <summary>
+    /// The image source was invalid or failed to load or decode.
+    /// </summary>
+    Failed
+}
+
+/// <summary>
 /// Asynchronously loads images from a given source URL and caches them.
 /// </summary>
 public static class AsyncImageLoader
 {
+    /// <summary>
+    /// Attached property for the image load state.
+    /// </summary>
+    public static readonly AttachedProperty<AsyncImageLoadState> StateProperty =
+        AvaloniaProperty.RegisterAttached<Image, Image, AsyncImageLoadState>("State");
+
+    /// <summary>
+    /// Sets the current load state for the image.
+    /// </summary>
+    public static void SetState(Image obj, AsyncImageLoadState value) => obj.SetValue(StateProperty, value);
+
+    /// <summary>
+    /// Gets the current load state for the image.
+    /// </summary>
+    public static AsyncImageLoadState GetState(Image obj) => obj.GetValue(StateProperty);
+
     /// <summary>
     /// Attached property for the image source URL.
     /// </summary>
@@ -132,10 +174,19 @@ public static class AsyncImageLoader
         }
 
         var newSource = args.NewValue as string;
+        if (string.IsNullOrWhiteSpace(newSource))
+        {
+            sender.Source = null;
+            ApplySizeToContent(sender, null);
+            SetState(sender, AsyncImageLoadState.None);
+            return;
+        }
+
         if (!Uri.TryCreate(newSource, UriKind.RelativeOrAbsolute, out var uri))
         {
             sender.Source = null;
             ApplySizeToContent(sender, null);
+            SetState(sender, AsyncImageLoadState.Failed);
             return;
         }
 
@@ -145,9 +196,11 @@ public static class AsyncImageLoader
         {
             sender.Source = null;
             ApplySizeToContent(sender, null);
+            SetState(sender, AsyncImageLoadState.Failed);
             return;
         }
 
+        SetState(sender, AsyncImageLoadState.Loading);
         var decoders = GetDecoders(sender) ?? DefaultDecoders;
         var cache = GetCache(sender) ?? DefaultCache;
         var newPair = CreateLoadPair(sender, uri, handler, decoders, cache);
@@ -244,6 +297,7 @@ public static class AsyncImageLoader
                     {
                         image.Source = result;
                         ApplySizeToContent(image, result);
+                        SetState(image, result is not null ? AsyncImageLoadState.Loaded : AsyncImageLoadState.Failed);
                     }
                 });
         }

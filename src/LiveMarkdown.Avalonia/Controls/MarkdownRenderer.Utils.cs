@@ -45,7 +45,10 @@ public partial class MarkdownRenderer
 
         private readonly List<InlineNode> children = [];
 
-        internal void ReleaseNodes()
+        /// <summary>
+        /// Releases all owned inline nodes. Custom composite nodes should call this from <see cref="MarkdownNode.ReleaseChildren"/>.
+        /// </summary>
+        public void ReleaseNodes()
         {
             Exception? error = null;
             foreach (var child in children)
@@ -152,7 +155,10 @@ public partial class MarkdownRenderer
 
         private readonly List<BlockNode> children = [];
 
-        internal void ReleaseNodes()
+        /// <summary>
+        /// Releases all owned block nodes. Custom composite nodes should call this from <see cref="MarkdownNode.ReleaseChildren"/>.
+        /// </summary>
+        public void ReleaseNodes()
         {
             Exception? error = null;
             foreach (var child in children)

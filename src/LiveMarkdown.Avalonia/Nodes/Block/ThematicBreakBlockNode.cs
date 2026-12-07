@@ -1,4 +1,4 @@
-﻿using Avalonia.Controls;
+using Avalonia.Controls;
 using Markdig.Syntax;
 
 namespace LiveMarkdown.Avalonia;
@@ -9,9 +9,9 @@ namespace LiveMarkdown.Avalonia;
 public class ThematicBreakBlockNode : BlockNode<ThematicBreakBlock>
 {
     /// <summary>
-    /// Gets the border used to display the horizontal rule.
+    /// Gets the templated control used to display the horizontal rule.
     /// </summary>
-    public override Control Control { get; } = new Border
+    public override Control Control { get; } = new MarkdownThematicBreak
     {
         Classes = { "ThematicBreak" }
     };

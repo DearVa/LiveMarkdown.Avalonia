@@ -1,4 +1,4 @@
-﻿using Avalonia.Controls.Documents;
+using Avalonia.Controls.Documents;
 using Inline = Markdig.Syntax.Inlines.Inline;
 
 namespace LiveMarkdown.Avalonia;
@@ -31,6 +31,18 @@ public class InlinesNode<TInline> : InlineNode<TInline> where TInline : Inline
         Inline = inline;
         Inlines = inlines;
         proxy = new MarkdownRenderer.InlinesProxy(inlines);
+    }
+
+    /// <inheritdoc />
+    public override IEnumerable<MarkdownTextBlock> EnumerateTextBlocks()
+    {
+        for (var i = 0; i < proxy.Count; i++)
+        {
+            foreach (var textBlock in proxy[i].EnumerateTextBlocks())
+            {
+                yield return textBlock;
+            }
+        }
     }
 
     /// <inheritdoc />

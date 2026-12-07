@@ -1,4 +1,4 @@
-﻿using Avalonia.Controls;
+using Avalonia.Controls;
 using Markdig.Syntax;
 
 namespace LiveMarkdown.Avalonia;
@@ -6,10 +6,10 @@ namespace LiveMarkdown.Avalonia;
 /// <summary>
 /// Renders a Markdown block quote.
 /// </summary>
-public sealed class QuoteBlockNode : ContainerBlockNode<QuoteBlock>
+public class QuoteBlockNode : ContainerBlockNode<QuoteBlock>
 {
     /// <summary>
-    /// Gets the bordered control that displays the quote.
+    /// Gets the templated control that displays the quote.
     /// </summary>
     public override Control Control { get; }
 
@@ -18,10 +18,10 @@ public sealed class QuoteBlockNode : ContainerBlockNode<QuoteBlock>
     /// </summary>
     public QuoteBlockNode()
     {
-        Control = new Border
+        Control = new MarkdownQuote
         {
             Classes = { "QuoteBlock" },
-            Child = container
+            Content = container
         };
     }
 }

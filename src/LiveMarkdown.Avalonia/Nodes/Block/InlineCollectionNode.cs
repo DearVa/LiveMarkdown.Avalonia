@@ -1,4 +1,4 @@
-﻿using Avalonia.Controls;
+using Avalonia.Controls;
 using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
 
@@ -27,6 +27,16 @@ public class InlineCollectionNode<TBlock> : BlockNode<TBlock> where TBlock : Lea
         {
             Inlines = inlinesNode.Inlines
         };
+    }
+
+    /// <inheritdoc />
+    public override IEnumerable<MarkdownTextBlock> EnumerateTextBlocks()
+    {
+        yield return textBlock;
+        foreach (var nestedTextBlock in inlinesNode.EnumerateTextBlocks())
+        {
+            yield return nestedTextBlock;
+        }
     }
 
     /// <inheritdoc />

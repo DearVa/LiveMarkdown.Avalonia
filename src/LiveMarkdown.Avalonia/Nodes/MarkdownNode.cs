@@ -1,4 +1,4 @@
-﻿using System.Collections.Immutable;
+using System.Collections.Immutable;
 using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
 
@@ -11,6 +11,22 @@ namespace LiveMarkdown.Avalonia;
 /// </summary>
 public abstract partial class MarkdownNode
 {
+    /// <summary>
+    /// Enumerates the content-owned text blocks in document order without realizing templates.
+    /// </summary>
+    /// <remarks>
+    /// Override this method for nodes that own text or child nodes. Return each text block once,
+    /// including explicitly declared text inside embedded inline content. Exclude decorative text,
+    /// whether it belongs to a template or to an embedded control. The renderer does not discover
+    /// additional text by traversing control trees; compose child nodes' declarations instead.
+    /// Alternate representations should return only the text belonging to the active content state.
+    /// Enumeration must not create controls, apply templates, or perform layout.
+    /// </remarks>
+    public virtual IEnumerable<MarkdownTextBlock> EnumerateTextBlocks()
+    {
+        yield break;
+    }
+
     /// <summary>
     /// Configures the registered Markdown node factories and returns the updated builder.
     /// </summary>

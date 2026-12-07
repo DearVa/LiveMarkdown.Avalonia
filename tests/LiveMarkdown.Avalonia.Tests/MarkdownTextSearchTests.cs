@@ -120,6 +120,7 @@ public class MarkdownTextSearchTests
             },
         };
         renderer.Add(parent);
+        renderer.Declare(nested);
 
         var matches = renderer.ApplyTextSearch("target");
 
@@ -248,7 +249,7 @@ public class MarkdownTextSearchTests
     }
 
     [Test]
-    public void ApplyTextSearch_WhenBlockVisibilityChanges_UsesCurrentRenderedBlocks()
+    public void ApplyTextSearch_WhenBlockVisibilityChanges_UsesDeclaredBlockVisibility()
     {
         var renderer = new TestMarkdownRenderer();
         var block = new MarkdownTextBlock { Text = "target" };
@@ -270,11 +271,20 @@ public class MarkdownTextSearchTests
 
     private sealed class TestMarkdownRenderer : MarkdownRenderer
     {
-        public TestMarkdownRenderer()
+        private readonly List<MarkdownTextBlock> declaredBlocks = [];
+
+        public void Add(MarkdownTextBlock block)
         {
+            ((Panel)Content!).Children.Add(block);
+            Declare(block);
         }
 
-        public void Add(MarkdownTextBlock block) => ((Panel)VisualChildren[0]).Children.Add(block);
+        public void Declare(MarkdownTextBlock block)
+        {
+            declaredBlocks.Add(block);
+        }
+
+        public override IEnumerable<MarkdownTextBlock> EnumerateTextBlocks() => declaredBlocks;
 
         protected override Type StyleKeyOverride => typeof(MarkdownRenderer);
     }

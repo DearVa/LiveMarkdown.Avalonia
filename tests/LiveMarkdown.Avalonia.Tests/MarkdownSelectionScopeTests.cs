@@ -251,7 +251,7 @@ public class MarkdownSelectionScopeTests
     private static MarkdownDocumentUpdate Document(string markdown) =>
         new MarkdownDocumentUpdate.Full(Markdown.Parse(markdown, MarkdownUpdateProducer.DefaultPipeline));
     private static MarkdownTextBlock Block(MarkdownRenderer renderer) =>
-        renderer.GetVisualDescendants().OfType<MarkdownTextBlock>().Single();
+        renderer.EnumerateTextBlocks().Single();
     private static StackPanel Scope(params Control[] children)
     {
         var root = new StackPanel();

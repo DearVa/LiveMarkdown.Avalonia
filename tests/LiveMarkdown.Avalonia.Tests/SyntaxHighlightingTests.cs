@@ -1,6 +1,9 @@
 using Avalonia.Controls.Documents;
+using Avalonia.LogicalTree;
 using Avalonia.Media;
+using Avalonia.Threading;
 using NUnit.Framework;
+using TextMateSharp.Grammars;
 using TextMateSharp.Themes;
 
 namespace LiveMarkdown.Avalonia.Tests;
@@ -103,6 +106,166 @@ public class SyntaxHighlightingTests
             SyntaxHighlighting.UnregisterCustomTheme(themeName);
         }
     }
+
+    [Test]
+    public Task WarmUp_Highlight_AndApply_WorkOffUIThreadAndMatchFormatInlines() =>
+        HeadlessSession.Current.Dispatch(async () =>
+        {
+            const string themeName = "LiveMarkdown.Tests.OffThreadWarm";
+            const string sampleCode = "public class AsyncDemo { }\npublic int Value => 42;";
+
+            try
+            {
+                SyntaxHighlighting.RegisterCustomTheme(themeName, new TestRawTheme("#ABCDEF"));
+                Assert.That(SyntaxHighlighting.IsWarm("csharp", ThemeName.DarkPlus, themeName), Is.False);
+
+                var highlighted = await Task.Run(() =>
+                {
+                    SyntaxHighlighting.WarmUp("csharp", ThemeName.DarkPlus, themeName);
+                    return SyntaxHighlighting.Create("csharp").Highlight(sampleCode, ThemeName.DarkPlus, themeName);
+                });
+
+                Assert.That(SyntaxHighlighting.IsWarm("csharp", ThemeName.DarkPlus, themeName), Is.True);
+                Assert.That(highlighted.Lines, Has.Count.EqualTo(2));
+
+                var codeBlock = new CodeBlock();
+                codeBlock.ApplyHighlightedCode(highlighted);
+                Assert.That(codeBlock.Inlines.Text, Is.EqualTo(sampleCode));
+                Assert.That(GetForeground(codeBlock, "public"), Is.EqualTo(Color.Parse("#ABCDEF")));
+            }
+            finally
+            {
+                SyntaxHighlighting.UnregisterCustomTheme(themeName);
+            }
+        }, CancellationToken.None);
+
+    [Test]
+    public Task SyntaxHighlightRequested_AllowsAsyncPreparationAndPreservesText() =>
+        HeadlessSession.Current.Dispatch(async () =>
+        {
+            const string themeName = "LiveMarkdown.Tests.AsyncEvent";
+            try
+            {
+                SyntaxHighlighting.RegisterCustomTheme(themeName, new TestRawTheme("#654321"));
+
+                var renderer = new MarkdownRenderer
+                {
+                    CodeBlockCustomColorTheme = themeName
+                };
+                SyntaxHighlightRequestedEventArgs? captured = null;
+                var eventCount = 0;
+
+                renderer.AddHandler(CodeBlock.SyntaxHighlightRequestedEvent, (_, args) =>
+                {
+                    eventCount++;
+                    if (args.IsWarm) return;
+                    args.Handled = true;
+                    captured = args;
+                });
+
+                renderer.DocumentUpdate = new MarkdownDocumentUpdate.Full(
+                    Markdig.Markdown.Parse("```csharp\npublic class Demo {}\n```", MarkdownUpdateProducer.DefaultPipeline));
+
+                var codeBlock = renderer.EnumerateTextBlocks().Single();
+                Assert.That(eventCount, Is.EqualTo(1));
+                Assert.That(captured, Is.Not.Null);
+                Assert.That(captured!.IsWarm, Is.False);
+                Assert.That(codeBlock.LayoutText, Is.EqualTo("public class Demo {}"));
+
+                var block = codeBlock.FindLogicalAncestorOfType<CodeBlock>()!;
+                await Task.Run(() =>
+                {
+                    captured.Prepare();
+                    captured.Complete();
+                });
+
+                for (var attempt = 0; attempt < 50 && !EnumerateRuns(block.Inlines).Any(SyntaxHighlighting.IsRunFormatted); attempt++)
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    await Task.Delay(10);
+                }
+
+                Assert.That(GetForeground(block, "public"), Is.EqualTo(Color.Parse("#654321")));
+                Assert.That(codeBlock.LayoutText, Is.EqualTo("public class Demo {}"));
+            }
+            finally
+            {
+                SyntaxHighlighting.UnregisterCustomTheme(themeName);
+            }
+        }, CancellationToken.None);
+
+    [Test]
+    public void Create_NormalizesLanguageCase_BeforeLoadingGrammar()
+    {
+        SyntaxHighlighting.WarmUp(ThemeName.DarkPlus);
+        var highlighting = SyntaxHighlighting.Create("  TypeScript  ");
+        var highlighted = highlighting.Highlight("const value = 42;");
+
+        Assert.That(highlighted.Language, Is.EqualTo("typescript"));
+        Assert.That(highlighted.Lines[0].Tokens.Any(static token => token.Foreground is not null), Is.True);
+        Assert.That(SyntaxHighlighting.IsWarm("typescript", ThemeName.DarkPlus), Is.True);
+    }
+
+    [Test]
+    public Task HighlightSyntax_WhenAutoSyntaxHighlightIsFalse_StillAppliesAsyncCompletion() =>
+        HeadlessSession.Current.Dispatch(async () =>
+        {
+            const string themeName = "LiveMarkdown.Tests.ManualAsync";
+            try
+            {
+                SyntaxHighlighting.RegisterCustomTheme(themeName, new TestRawTheme("#654321"));
+
+                var codeBlock = new CodeBlock
+                {
+                    AutoSyntaxHighlight = false,
+                    Language = "csharp",
+                    CustomColorTheme = themeName,
+                    Code = "public class Demo {}"
+                };
+
+                SyntaxHighlightRequestedEventArgs? captured = null;
+                codeBlock.SyntaxHighlightRequested += (_, args) =>
+                {
+                    args.Handled = true;
+                    captured = args;
+                };
+
+                codeBlock.HighlightSyntax();
+                Assert.That(captured, Is.Not.Null);
+
+                await Task.Run(() =>
+                {
+                    captured!.Prepare();
+                    captured.Complete();
+                });
+
+                for (var attempt = 0; attempt < 50 && !EnumerateRuns(codeBlock.Inlines).Any(SyntaxHighlighting.IsRunFormatted); attempt++)
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    await Task.Delay(10);
+                }
+
+                Assert.That(GetForeground(codeBlock, "public"), Is.EqualTo(Color.Parse("#654321")));
+            }
+            finally
+            {
+                SyntaxHighlighting.UnregisterCustomTheme(themeName);
+            }
+        }, CancellationToken.None);
+
+    [Test]
+    public Task CodeBlockNode_MultiLineUpdate_RaisesSyntaxHighlightRequestedOnce() =>
+        HeadlessSession.Current.Dispatch(() =>
+        {
+            var renderer = new MarkdownRenderer();
+            var eventCount = 0;
+            renderer.AddHandler(CodeBlock.SyntaxHighlightRequestedEvent, (_, _) => eventCount++);
+
+            renderer.DocumentUpdate = new MarkdownDocumentUpdate.Full(
+                Markdig.Markdown.Parse("```csharp\nvar a = 1;\nvar b = 2;\nvar c = 3;\n```", MarkdownUpdateProducer.DefaultPipeline));
+
+            Assert.That(eventCount, Is.EqualTo(1));
+        }, CancellationToken.None);
 
     private static CodeBlock CreateCodeBlock(string? customThemeName)
     {

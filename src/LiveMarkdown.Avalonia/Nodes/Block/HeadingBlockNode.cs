@@ -1,4 +1,4 @@
-﻿using Avalonia.Controls;
+using Avalonia.Controls;
 using Markdig.Syntax;
 
 namespace LiveMarkdown.Avalonia;
@@ -21,11 +21,14 @@ public class HeadingBlockNode : BlockNode<HeadingBlock>
     public HeadingBlockNode()
     {
         headingInlines = new InlineCollectionNode<HeadingBlock>();
-        Control = new Border
+        Control = new MarkdownHeading
         {
-            Child = headingInlines.Control
+            Content = headingInlines.Control
         };
     }
+
+    /// <inheritdoc />
+    public override IEnumerable<MarkdownTextBlock> EnumerateTextBlocks() => headingInlines.EnumerateTextBlocks();
 
     /// <inheritdoc />
     protected override void ReleaseChildren() => headingInlines.Release();
@@ -52,6 +55,7 @@ public class HeadingBlockNode : BlockNode<HeadingBlock>
             case true:
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                ((MarkdownHeading)Control).Level = headingBlock.Level;
                 Control.Classes.EnsureClassName("Heading", $"{headingBlock.Level}Block");
                 headingInlines.Control.Classes.EnsureClassName("Heading", headingBlock.Level);
                 return true;

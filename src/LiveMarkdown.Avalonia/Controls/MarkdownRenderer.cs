@@ -1,4 +1,4 @@
-﻿// @author https://github.com/DearVa
+// @author https://github.com/DearVa
 // @author https://github.com/AuroraZiling
 // @author https://github.com/SlimeNull
 
@@ -20,8 +20,13 @@ namespace LiveMarkdown.Avalonia;
 /// Renders a Markdown document into an Avalonia visual tree and coordinates selection,
 /// link interaction, text search, and asynchronous document updates.
 /// </summary>
+/// <remarks>
+/// The renderer owns Content and its document node collection. Customize the surrounding
+/// Template instead of replacing Content; PART_ContentPresenter presents the existing
+/// document without rebuilding its nodes when the template changes.
+/// </remarks>
 [PseudoClasses(":link-pending", ":selecting")]
-public partial class MarkdownRenderer : Control
+public partial class MarkdownRenderer : MarkdownContentControl
 {
     /// <summary>
     /// Defines the attached SelectionScopeName property.
@@ -260,7 +265,7 @@ public partial class MarkdownRenderer : Control
     {
         // In a table, the ScrollViewer takes logical ownership immediately but may
         // not present its content until measure, after the document update returns.
-        if (block.TemplatedParent is not CodeBlock &&
+        if (!(block.FindLogicalAncestorOfType<CodeBlock>() is { } code && code.CodeTextBlock == block) &&
             block.FindLogicalAncestorOfType<MarkdownRenderer>() is { IsApplyingStreamingUpdate: true } renderer)
         {
             block.StreamingAttachTimestamp = renderer.StreamingUpdateTimestamp;
@@ -269,9 +274,9 @@ public partial class MarkdownRenderer : Control
 
     internal static void RevealNewTextBlockIfStreaming(MarkdownTextBlock block)
     {
-        // Template parts may attach after the document update, or before OnApplyTemplate
-        // supplies their inlines. CodeBlock handles both orderings.
-        if (block.TemplatedParent is CodeBlock code)
+        // The text is owned content, not a template part. It can attach when a collapsed
+        // presenter opens without another OnApplyTemplate call on its owning CodeBlock.
+        if (block.FindLogicalAncestorOfType<CodeBlock>() is { } code && code.CodeTextBlock == block)
         {
             code.TryRevealTemplateText();
         }
@@ -333,8 +338,7 @@ public partial class MarkdownRenderer : Control
     public MarkdownRenderer()
     {
         documentNode = new DocumentNode(this);
-        LogicalChildren.Add(documentNode.Control);
-        VisualChildren.Add(documentNode.Control);
+        Content = documentNode.Control;
 
         // Keep one subscription for the renderer's lifetime. The pending version gates the work,
         // avoiding event-list churn while streaming updates arrive every layout cycle.
@@ -349,9 +353,19 @@ public partial class MarkdownRenderer : Control
 
     private void ClearSelectionOnPress(object? sender, PointerPressedEventArgs e)
     {
-        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
-        if (!CanCopy) return;
-        ClearSelection();
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            return;
+        }
+
+        using var update = GetSelectionScope().BeginUpdate();
+        if (CanCopy) ClearSelection();
+        // Pointer cleanup still follows the realized scope, including independent selectable
+        // decorations. Document ClearSelection deliberately excludes those local UI selections.
+        foreach (var block in GetVisibleMarkdownTextBlockDescendants(GetSelectionScopeRoot()))
+        {
+            block.ClearSelection();
+        }
     }
 
     private void ApplyDocumentUpdate(MarkdownDocumentUpdate? value)
@@ -380,10 +394,14 @@ public partial class MarkdownRenderer : Control
     private void ApplyDocumentUpdateCore(MarkdownDocumentUpdate? value)
     {
         var previous = documentUpdate;
-        if (!SetAndRaise(DocumentUpdateProperty, ref documentUpdate, value)) return;
+        if (!SetAndRaise(DocumentUpdateProperty, ref documentUpdate, value))
+        {
+            return;
+        }
 
-        // Build detached renderers too, so attaching or realizing one never exposes an
-        // intermediate empty tree before its first measure.
+        using var selectionUpdate = selectionScope?.BeginUpdate();
+        // Synchronize content even while detached. Search and commands can use the nodes
+        // immediately; templates realize that same content during the first layout.
         if (value != null)
         {
             var followsPrevious = value is MarkdownDocumentUpdate.Incremental incremental && previous is not null && incremental.Follows(previous);
@@ -422,8 +440,9 @@ public partial class MarkdownRenderer : Control
             documentNode.Clear();
         }
 
+        selectionScope?.ReleaseRemovedContent();
         RenderedTextProjection = null;
-        ClearAppliedTextSearch();
+        ApplyTextSearchCore(GetSearchableTextBlocks());
         if (value is not null)
         {
             ScheduleRenderedTextStateRefresh(value.Version);

@@ -1,4 +1,4 @@
-﻿using System.Diagnostics.CodeAnalysis;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -112,9 +112,9 @@ public partial class MarkdownTextBlock : SelectableTextBlock
     }
 
     /// <summary>
-    /// Gets the source span in the Markdown document represented by this text block.
+    /// Gets or sets the source span in the Markdown document represented by this text block.
     /// </summary>
-    public SourceSpan SourceSpan { get; internal set; }
+    public SourceSpan SourceSpan { get; set; }
 
     private TextHighlightStyles? _subscribedHighlightStyles;
     private TextPaintSnapshot _paintSnapshot = TextPaintSnapshot.Empty;
@@ -125,6 +125,7 @@ public partial class MarkdownTextBlock : SelectableTextBlock
     private TextLayout? _lineGeometryLayout;
     private TextLineGeometry[] _lineGeometry = [];
     private string? _layoutText;
+    private InlineCollection? _observedInlines;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MarkdownTextBlock"/> class.
@@ -133,15 +134,16 @@ public partial class MarkdownTextBlock : SelectableTextBlock
     {
         Highlights.Changed += HandleHighlightsChanged;
         LayoutUpdated += HandleLinkLayoutUpdated;
+        ObserveInlines(Inlines);
     }
 
     internal MarkdownSelectionScope? SelectionScope { get; private set; }
 
     internal void RefreshSelectionScope()
     {
-        var renderer = this.GetVisualAncestors().OfType<MarkdownRenderer>().FirstOrDefault();
+        var renderer = this.FindLogicalAncestorOfType<MarkdownRenderer>();
         renderer?.RefreshSelectionScope();
-        var root = MarkdownRenderer.ResolveSelectionScopeRoot(this, renderer ?? (Visual)this);
+        var root = MarkdownRenderer.ResolveContentSelectionScopeRoot(this, renderer ?? (Visual)this);
         var scope = renderer is null && root == this && !GetIsSelectionScope(this)
             ? null
             : MarkdownSelectionScope.Get(root);
@@ -174,102 +176,158 @@ public partial class MarkdownTextBlock : SelectableTextBlock
     /// occupy one <see cref="MarkdownTextProjection.ObjectReplacementCharacter"/> position; their
     /// child text blocks use independent layouts.
     /// </summary>
-    public string LayoutText => _layoutText ??= Inlines is { Count: > 0 } inlines ? inlines.LayoutText : Text ?? string.Empty;
+    public string LayoutText
+    {
+        get
+        {
+            // Inline edits invalidate the base text runs even when measure is already invalid.
+            // OnMeasureInvalidated alone cannot keep an unrealized or coalesced update current.
+            if (_textRuns is null)
+            {
+                _layoutText = null;
+            }
+
+            return _layoutText ??= Inlines is { Count: > 0 } inlines ? inlines.LayoutText : Text ?? string.Empty;
+        }
+    }
+
+    /// <summary>
+    /// Invalidates content-derived caches when an owner changes a nested inline collection.
+    /// </summary>
+    /// <remarks>
+    /// Nested inline invalidation can arrive while measure is already invalid. In that state
+    /// another OnMeasureInvalidated callback is not guaranteed, so the owner must invalidate
+    /// both the local projection and the text runs rather than waiting for a layout pass.
+    /// </remarks>
+    internal void InvalidateTextContent()
+    {
+        _layoutText = null;
+        _textRuns = null;
+        ClearInlineGeometry();
+        InvalidateTextLayout();
+        SelectionScope?.UpdateSelection(this);
+    }
+
+    private void ObserveInlines(InlineCollection? inlines)
+    {
+        if (ReferenceEquals(_observedInlines, inlines)) return;
+        if (_observedInlines is not null)
+        {
+            _observedInlines.Invalidated -= HandleContentInvalidated;
+        }
+        _observedInlines = inlines;
+        if (_observedInlines is not null)
+        {
+            _observedInlines.Invalidated += HandleContentInvalidated;
+        }
+    }
+
+    private void HandleContentInvalidated(object? sender, EventArgs e) => InvalidateTextContent();
 
     /// <summary>
     /// Gets the selected text represented by this block, preserving nested inline content.
     /// </summary>
-    public string ActualSelectedText
+    public string ActualSelectedText => GetSelectedText(null);
+
+    /// <summary>
+    /// Extracts this block's selection, delegating embedded text to a declaration-aware caller.
+    /// A null resolver preserves standalone text control copy behavior.
+    /// </summary>
+    internal string GetSelectedText(Func<Control, string>? getEmbeddedText)
     {
-        get
+        var selectionStart = SelectionStart;
+        var selectionEnd = SelectionEnd;
+        (selectionStart, selectionEnd) = (Math.Min(selectionStart, selectionEnd), Math.Max(selectionStart, selectionEnd));
+
+        var stringBuilder = new StringBuilder();
+        var currentIndex = 0;
+        if (Inlines is not { Count: > 0 } inlines)
         {
-            var selectionStart = SelectionStart;
-            var selectionEnd = SelectionEnd;
-            (selectionStart, selectionEnd) = (Math.Min(selectionStart, selectionEnd), Math.Max(selectionStart, selectionEnd));
+            AppendText(Text);
+        }
+        else
+        {
+            foreach (var inline in inlines) AppendInline(inline);
+        }
 
-            var stringBuilder = new StringBuilder();
-            var currentIndex = 0;
-            if (Inlines is not { Count: > 0 } inlines)
-            {
-                AppendText(Text);
-            }
-            else
-            {
-                foreach (var inline in inlines) AppendInline(inline);
-            }
+        return stringBuilder.ToString();
 
-            return stringBuilder.ToString();
-
-            void AppendInline(Inline inline)
+        void AppendInline(Inline inline)
+        {
+            switch (inline)
             {
-                switch (inline)
+                case Run run:
                 {
-                    case Run run:
-                    {
-                        AppendText(run.Text);
-                        break;
-                    }
-                    case Span span:
-                    {
-                        foreach (var childInline in span.Inlines) AppendInline(childInline);
-                        return;
-                    }
-                    case LineBreak:
-                    {
-                        AppendText(Environment.NewLine);
-                        break;
-                    }
-                    case InlineUIContainer { Child: { } logicalChild }:
+                    AppendText(run.Text);
+                    break;
+                }
+                case Span span:
+                {
+                    foreach (var childInline in span.Inlines) AppendInline(childInline);
+                    return;
+                }
+                case LineBreak:
+                {
+                    AppendText(Environment.NewLine);
+                    break;
+                }
+                case InlineUIContainer { Child: { } logicalChild }:
+                {
+                    if (getEmbeddedText is null)
                     {
                         AppendLogicalText(logicalChild);
-                        currentIndex += TextRun.DefaultTextSourceLength;
-                        return;
                     }
-                    case InlineUIContainer:
+                    else
                     {
-                        currentIndex += TextRun.DefaultTextSourceLength;
-                        return;
+                        stringBuilder.Append(getEmbeddedText(logicalChild));
                     }
-                    default:
-                    {
-                        return;
-                    }
+                    currentIndex += TextRun.DefaultTextSourceLength;
+                    return;
+                }
+                case InlineUIContainer:
+                {
+                    currentIndex += TextRun.DefaultTextSourceLength;
+                    return;
+                }
+                default:
+                {
+                    return;
                 }
             }
+        }
 
-            void AppendText(string? text)
+        void AppendText(string? text)
+        {
+            if (currentIndex >= selectionEnd)
             {
-                if (currentIndex >= selectionEnd)
-                {
-                    // Already passed the selection range
-                    return;
-                }
+                // Already passed the selection range
+                return;
+            }
 
-                text ??= string.Empty;
+            text ??= string.Empty;
 
-                if (currentIndex + text.Length <= selectionStart)
-                {
-                    // This run is before the selection range
-                    currentIndex += text.Length;
-                    return;
-                }
-
-                var start = Math.Max(selectionStart - currentIndex, 0);
-                var end = Math.Min(selectionEnd - currentIndex, text.Length);
-                stringBuilder.Append(text[start..end]);
+            if (currentIndex + text.Length <= selectionStart)
+            {
+                // This run is before the selection range
                 currentIndex += text.Length;
+                return;
             }
 
-            void AppendLogicalText(ILogical logical)
+            var start = Math.Max(selectionStart - currentIndex, 0);
+            var end = Math.Min(selectionEnd - currentIndex, text.Length);
+            stringBuilder.Append(text[start..end]);
+            currentIndex += text.Length;
+        }
+
+        void AppendLogicalText(ILogical logical)
+        {
+            if (logical is MarkdownTextBlock textBlock)
             {
-                if (logical is MarkdownTextBlock textBlock)
-                {
-                    stringBuilder.Append(textBlock.ActualSelectedText);
-                    return;
-                }
-
-                foreach (var child in logical.LogicalChildren) AppendLogicalText(child);
+                stringBuilder.Append(textBlock.ActualSelectedText);
+                return;
             }
+
+            foreach (var child in logical.LogicalChildren) AppendLogicalText(child);
         }
     }
 
@@ -280,6 +338,12 @@ public partial class MarkdownTextBlock : SelectableTextBlock
 
     static MarkdownTextBlock()
     {
+        Run.TextProperty.Changed.AddClassHandler<Run>((run, _) =>
+        {
+            // Editing an existing run does not change its collection. Invalidate the owning
+            // text layout on every edit, including multiple streaming appends before measure.
+            run.FindLogicalAncestorOfType<MarkdownTextBlock>()?.InvalidateTextContent();
+        });
         StreamingRevealModeProperty.Changed.AddClassHandler<MarkdownTextBlock>((block, change) =>
         {
             block.IsStreamingRevealEnabled = change.GetNewValue<MarkdownStreamingRevealMode>() != MarkdownStreamingRevealMode.None;
@@ -353,7 +417,15 @@ public partial class MarkdownTextBlock : SelectableTextBlock
         StreamingAttachTimestamp = 0;
         if (_reveal is not null) ClearStreamingReveal();
         ClearLinkInteraction();
-        ReleaseSelectionScope();
+        if (SelectionScope is { } scope && scope.ContainsContent(this))
+        {
+            // A template can stop presenting a selected block without removing its content.
+            scope.UpdateSelection(this);
+        }
+        else
+        {
+            ReleaseSelectionScope();
+        }
         InvalidateRendererTextState(e.AttachmentPoint);
         base.OnDetachedFromVisualTree(e);
     }
@@ -370,6 +442,16 @@ public partial class MarkdownTextBlock : SelectableTextBlock
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
+
+        if (change.Property == InlinesProperty)
+        {
+            ObserveInlines(Inlines);
+            InvalidateTextContent();
+        }
+        else if (change.Property == TextProperty)
+        {
+            InvalidateTextContent();
+        }
 
         if (change.Property == SelectionStartProperty || change.Property == SelectionEndProperty)
         {

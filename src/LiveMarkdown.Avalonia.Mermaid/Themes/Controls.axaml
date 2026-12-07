@@ -1,0 +1,39 @@
+﻿<ResourceDictionary
+  xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  xmlns:md="clr-namespace:LiveMarkdown.Avalonia"
+  xmlns:core="clr-namespace:LiveMarkdown.Avalonia;assembly=LiveMarkdown.Avalonia">
+  <ControlTheme x:Key="{x:Type md:MarkdownMermaid}" TargetType="md:MarkdownMermaid"
+    BasedOn="{StaticResource {x:Type core:MarkdownContentControl}}">
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeM}"/>
+    <Setter Property="Foreground" Value="{DynamicResource ForegroundColor}"/>
+    <Setter Property="Template">
+      <ControlTemplate TargetType="md:MarkdownMermaid">
+        <Border
+          Background="{TemplateBinding Background}"
+          BorderBrush="{TemplateBinding BorderBrush}"
+          BorderThickness="{TemplateBinding BorderThickness}"
+          CornerRadius="{TemplateBinding CornerRadius}"
+          Padding="{TemplateBinding Padding}">
+          <Grid>
+            <ContentPresenter
+              x:Name="PART_ContentPresenter"
+              Content="{TemplateBinding Content}"
+              ContentTemplate="{TemplateBinding ContentTemplate}"
+              IsVisible="{TemplateBinding IsFallbackVisible}"
+              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+              VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
+            <md:PanAndZoom
+              x:Name="PART_PanAndZoom" Classes="MermaidBlock"
+              Content="{TemplateBinding Diagram}"
+              IsVisible="{TemplateBinding IsRendered}"/>
+          </Grid>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+    <Style Selector="^ /template/ md|PanAndZoom#PART_PanAndZoom">
+      <Setter Property="FitToViewport" Value="True"/>
+      <Setter Property="ClipToBounds" Value="True"/>
+      <Setter Property="MaxHeight" Value="600"/>
+    </Style>
+  </ControlTheme>
+</ResourceDictionary>

@@ -1,5 +1,13 @@
 <Styles
   xmlns="https://github.com/avaloniaui" xmlns:md="clr-namespace:LiveMarkdown.Avalonia">
+  <Styles.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceInclude Source="avares://LiveMarkdown.Avalonia.Mermaid/Themes/Controls.axaml"/>
+      </ResourceDictionary.MergedDictionaries>
+    </ResourceDictionary>
+  </Styles.Resources>
+
   <Style Selector="md|MermaidPresenter">
     <Setter Property="FontSize" Value="{DynamicResource FontSizeM}"/>
     <Setter Property="NodeLabelFontSize" Value="{DynamicResource FontSizeL}"/>
@@ -22,9 +30,4 @@
     <Setter Property="EdgeLabelBackground" Value="{DynamicResource CardBackgroundColor}"/>
   </Style>
 
-  <Style Selector="md|PanAndZoom.MermaidBlock">
-    <Setter Property="FitToViewport" Value="True"/>
-    <Setter Property="ClipToBounds" Value="True"/>
-    <Setter Property="MaxHeight" Value="600"/>
-  </Style>
 </Styles>

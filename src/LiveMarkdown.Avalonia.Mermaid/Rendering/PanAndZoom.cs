@@ -1,4 +1,4 @@
-using Avalonia;
+﻿using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Metadata;
 using Avalonia.Controls.Primitives;
@@ -12,9 +12,13 @@ namespace LiveMarkdown.Avalonia;
 /// Provides mouse and touch pan/zoom interaction for arbitrary content.
 /// </summary>
 [TemplatePart(Name = ResetButtonPartName, Type = typeof(Button), IsRequired = false)]
-public sealed class PanAndZoom : ContentControl
+public class PanAndZoom : ContentControl
 {
-    private const string ResetButtonPartName = "PART_ResetButton";
+    /// <summary>
+    /// Gets the template part name for the optional reset-view button.
+    /// </summary>
+    public const string ResetButtonPartName = "PART_ResetButton";
+
     private const double WheelZoomBase = 1.2;
 
     /// <summary>
@@ -123,13 +127,29 @@ public sealed class PanAndZoom : ContentControl
     }
 
     /// <summary>
+    /// Identifies the <see cref="Scale"/> property.
+    /// </summary>
+    public static readonly DirectProperty<PanAndZoom, double> ScaleProperty =
+        AvaloniaProperty.RegisterDirect<PanAndZoom, double>(nameof(Scale), o => o.Scale);
+
+    /// <summary>
+    /// Identifies the <see cref="Offset"/> property.
+    /// </summary>
+    public static readonly DirectProperty<PanAndZoom, Vector> OffsetProperty =
+        AvaloniaProperty.RegisterDirect<PanAndZoom, Vector>(nameof(Offset), o => o.Offset);
+
+    /// <summary>
     /// Gets the current zoom scale.
     /// </summary>
     /// <remarks>
     /// The scale is applied as a render transform to the content after it has been measured and
     /// arranged at its natural size.
     /// </remarks>
-    public double Scale { get; private set; } = 1;
+    public double Scale
+    {
+        get => _scale;
+        private set => SetAndRaise(ScaleProperty, ref _scale, value);
+    }
 
     /// <summary>
     /// Gets the current offset of the content relative to the viewport.
@@ -138,20 +158,29 @@ public sealed class PanAndZoom : ContentControl
     /// The offset is expressed in viewport pixels and is applied after scaling. For example,
     /// <c>Offset = (20, 10)</c> moves the already-scaled content 20 pixels right and 10 pixels down.
     /// </remarks>
-    public Vector Offset { get; private set; }
+    public Vector Offset
+    {
+        get => _offset;
+        private set => SetAndRaise(OffsetProperty, ref _offset, value);
+    }
 
     private readonly Dictionary<int, PointerState> _pointers = new();
     private IDisposable? _resetButtonClickSubscription;
+    private double _scale = 1;
+    private Vector _offset;
     private Size _contentSize;
     private Size _viewportSize;
     private bool _hasUserView;
+    private Control? _transformedContent;
+    private ITransform? _originalTransform;
+    private RelativePoint _originalTransformOrigin;
+    private ITransform? _appliedTransform;
 
-    /// <summary>
-    /// Initializes a new instance of the <see cref="PanAndZoom"/> class.
-    /// </summary>
-    public PanAndZoom()
+    static PanAndZoom()
     {
-        ClipToBounds = true;
+        // Preserve clipping and full-viewport hit testing for standalone use without blocking an application style.
+        ClipToBoundsProperty.OverrideDefaultValue<PanAndZoom>(true);
+        BackgroundProperty.OverrideDefaultValue<PanAndZoom>(Brushes.Transparent);
     }
 
     /// <inheritdoc/>
@@ -175,6 +204,7 @@ public sealed class PanAndZoom : ContentControl
 
         if (change.Property == ContentProperty)
         {
+            RestoreContentTransform();
             _hasUserView = false;
             _pointers.Clear();
             ApplyTransform();
@@ -328,7 +358,7 @@ public sealed class PanAndZoom : ContentControl
     /// When fitting is enabled, reset recomputes from the latest measured content and viewport sizes.
     /// Otherwise it returns to a one-to-one scale at the origin.
     /// </remarks>
-    internal void ResetView()
+    public void ResetView()
     {
         _hasUserView = false;
         _pointers.Clear();
@@ -344,9 +374,38 @@ public sealed class PanAndZoom : ContentControl
     }
 
     /// <summary>
+    /// Zooms in around the viewport center.
+    /// </summary>
+    public void ZoomIn(double factor = 1.25)
+    {
+        if (!IsPositiveFinite(factor)) return;
+        ZoomAt(GetViewportCenter(), Scale * factor);
+    }
+
+    /// <summary>
+    /// Zooms out around the viewport center.
+    /// </summary>
+    public void ZoomOut(double factor = 1.25)
+    {
+        if (!IsPositiveFinite(factor)) return;
+        ZoomAt(GetViewportCenter(), Scale / factor);
+    }
+
+    /// <summary>
+    /// Sets the zoom scale to 100% and centers the content in the viewport.
+    /// </summary>
+    public void SetActualSize()
+    {
+        var offset = new Vector(
+            (_viewportSize.Width - _contentSize.Width) / 2,
+            (_viewportSize.Height - _contentSize.Height) / 2);
+        SetView(1, offset, markUserView: true);
+    }
+
+    /// <summary>
     /// Applies a viewport-space pan delta and marks the current view as user-controlled.
     /// </summary>
-    internal void PanBy(Vector delta)
+    public void PanBy(Vector delta)
     {
         if (delta == default)
         {
@@ -359,11 +418,16 @@ public sealed class PanAndZoom : ContentControl
     /// <summary>
     /// Zooms around a viewport point so the content coordinate below that point remains stationary.
     /// </summary>
-    internal void ZoomAt(Point center, double requestedScale)
+    public void ZoomAt(Point center, double requestedScale)
     {
         var nextScale = ClampScale(requestedScale);
         var nextOffset = CalculateZoomOffset(center, Scale, nextScale, Offset);
         SetView(nextScale, nextOffset, markUserView: true);
+    }
+
+    private Point GetViewportCenter()
+    {
+        return new Point(_viewportSize.Width / 2, _viewportSize.Height / 2);
     }
 
     /// <summary>
@@ -426,9 +490,15 @@ public sealed class PanAndZoom : ContentControl
         SetView(scale, offset, markUserView: false);
     }
 
-    // The view state lives on the viewport, while content stays arranged at natural size.
-    // This makes Reset recompute cheaply from measured sizes without forcing diagram relayout.
-    private void SetView(double scale, Vector offset, bool markUserView)
+    /// <summary>
+    /// Sets the zoom scale and viewport offset directly.
+    /// </summary>
+    /// <param name="scale">The requested zoom scale, clamped to [<see cref="MinZoom"/>, <see cref="MaxZoom"/>].</param>
+    /// <param name="offset">The offset of the scaled content relative to the viewport.</param>
+    /// <param name="markUserView">
+    /// Whether this view should be preserved across layout passes instead of automatically refitting when <see cref="FitToViewport"/> is enabled.
+    /// </param>
+    public void SetView(double scale, Vector offset, bool markUserView = true)
     {
         Scale = ClampScale(scale);
         Offset = offset;
@@ -443,9 +513,42 @@ public sealed class PanAndZoom : ContentControl
             return;
         }
 
-        content.RenderTransformOrigin = RelativePoint.TopLeft;
-        content.RenderTransform = new MatrixTransform(
+        if (_transformedContent != content)
+        {
+            RestoreContentTransform();
+            _transformedContent = content;
+            _originalTransform = content.RenderTransform;
+            _originalTransformOrigin = content.RenderTransformOrigin;
+        }
+
+        _appliedTransform = new MatrixTransform(
             Matrix.CreateScale(Scale, Scale) * Matrix.CreateTranslation(Offset.X, Offset.Y));
+        content.SetCurrentValue(RenderTransformOriginProperty, RelativePoint.TopLeft);
+        content.SetCurrentValue(RenderTransformProperty, _appliedTransform);
+    }
+
+    private void RestoreContentTransform()
+    {
+        if (_transformedContent is not { } content)
+        {
+            return;
+        }
+
+        // The diagram can outlive this viewport when its outer template is replaced.
+        // Remove only our own transform, without overwriting a subsequent host change.
+        if (ReferenceEquals(content.RenderTransform, _appliedTransform))
+        {
+            content.SetCurrentValue(RenderTransformProperty, _originalTransform);
+        }
+
+        if (content.RenderTransformOrigin == RelativePoint.TopLeft)
+        {
+            content.SetCurrentValue(RenderTransformOriginProperty, _originalTransformOrigin);
+        }
+
+        _transformedContent = null;
+        _originalTransform = null;
+        _appliedTransform = null;
     }
 
     // Two touch points are handled as a combined gesture: pinch distance changes scale, and midpoint

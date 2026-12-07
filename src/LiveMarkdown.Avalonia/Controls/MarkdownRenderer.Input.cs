@@ -1,8 +1,9 @@
-﻿using Avalonia;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
+using Avalonia.LogicalTree;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 
@@ -45,7 +46,7 @@ public partial class MarkdownRenderer
     }
 
     /// <summary>
-    /// Gets the selected text from all selectable blocks in the renderer's selection scope.
+    /// Gets selected declared document text in the renderer's selection scope, including unpresented content.
     /// </summary>
     public string SelectedText => GetSelectionScope().GetSelectedText();
 
@@ -132,7 +133,7 @@ public partial class MarkdownRenderer
     {
         ClearContextMenuCandidate();
         ClearPointerOverBlock();
-        ReleaseSelectionScope();
+        ReleaseSelectionScopeIfOutsideRoot();
         base.OnDetachedFromVisualTree(e);
     }
 
@@ -840,6 +841,7 @@ public partial class MarkdownRenderer
         for (var i = blocks.Count - 1; i >= 0; i--)
         {
             var block = blocks[i];
+            if (block.Bounds.Width <= 0 || block.Bounds.Height <= 0) continue;
 
             var topLeft = block.TranslatePoint(new Point(0, 0), relativeTo) ?? new Point();
             var bottomRight = block.TranslatePoint(new Point(block.Bounds.Width, block.Bounds.Height), relativeTo) ?? new Point();
@@ -866,12 +868,40 @@ public partial class MarkdownRenderer
         return Math.Sqrt(dx * dx + dy * dy);
     }
 
-    internal Visual GetSelectionScopeRoot() => ResolveSelectionScopeRoot(this, this);
+    // Content can have a logical owner before a template gives it a visual parent.
+    // Prefer visual ancestry once realized so pointer scopes retain their existing semantics.
+    internal static Visual? GetContentOrVisualParent(Visual visual)
+    {
+        var parent = visual.GetVisualParent();
+        if (parent is not null || visual.IsAttachedToVisualTree())
+        {
+            return parent;
+        }
+
+        // An attached visual root is a boundary: its logical owner can point back into
+        // the visual tree (for example Window and TopLevelHost).
+        return ((ILogical)visual).LogicalParent as Visual;
+    }
+
+    internal Visual GetSelectionScopeRoot() => ResolveContentSelectionScopeRoot(this, this);
+
+    internal static Visual ResolveContentSelectionScopeRoot(ILogical content, Visual fallback)
+    {
+        Visual? scopeRoot = null;
+        for (var current = content; current is not null; current = current.LogicalParent)
+        {
+            if (current is Visual visual && MarkdownTextBlock.GetIsSelectionScope(visual))
+            {
+                scopeRoot = visual;
+            }
+        }
+        return scopeRoot ?? fallback;
+    }
 
     internal static Visual ResolveSelectionScopeRoot(Visual visual, Visual fallback)
     {
         Visual? scopeRoot = null;
-        for (var current = visual; current is not null; current = current.GetVisualParent())
+        for (var current = visual; current is not null; current = GetContentOrVisualParent(current))
         {
             if (MarkdownTextBlock.GetIsSelectionScope(current))
             {
@@ -955,12 +985,14 @@ public partial class MarkdownRenderer
     }
 
     /// <summary>
-    /// Selects all text in the current selection scope.
+    /// Selects declared document text in the current selection scope, independently of template realization.
+    /// Content hidden by IsVisible is excluded; template decoration is not document content.
     /// </summary>
     public void SelectAll() => GetSelectionScope().SelectAll();
 
     /// <summary>
-    /// Clears selection in the current selection scope.
+    /// Clears declared document selection in the current scope, including hidden or unpresented content.
+    /// Independent local selections in undeclared UI controls are not changed.
     /// </summary>
     public void ClearSelection() => GetSelectionScope().ClearSelection();
 

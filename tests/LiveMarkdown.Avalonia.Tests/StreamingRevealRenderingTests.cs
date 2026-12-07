@@ -250,7 +250,7 @@ public class StreamingRevealRenderingTests
             {
                 window.Show();
                 var textBlock = renderer.GetVisualDescendants().OfType<MarkdownTextBlock>()
-                    .Single(b => b.TemplatedParent is not CodeBlock);
+                    .Single(b => b.FindAncestorOfType<CodeBlock>() is null);
                 var codeTextBlock = renderer.GetVisualDescendants().OfType<CodeBlock>().Single().CodeTextBlock!;
                 Assert.That(textBlock.StreamingRevealOffset, Is.EqualTo(6d));
                 Assert.That(codeTextBlock.StreamingRevealOffset, Is.EqualTo(6d));

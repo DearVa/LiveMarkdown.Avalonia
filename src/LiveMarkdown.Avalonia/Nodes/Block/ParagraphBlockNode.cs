@@ -5,7 +5,7 @@ namespace LiveMarkdown.Avalonia;
 /// <summary>
 /// Renders a Markdown paragraph and its inline content.
 /// </summary>
-public sealed class ParagraphBlockNode : InlineCollectionNode<ParagraphBlock>
+public class ParagraphBlockNode : InlineCollectionNode<ParagraphBlock>
 {
     /// <summary>
     /// Initializes a new paragraph block node.

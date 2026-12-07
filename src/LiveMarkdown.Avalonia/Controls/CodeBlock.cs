@@ -1,12 +1,15 @@
-﻿using System.Collections.Specialized;
+using System.Collections.Specialized;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
 using Avalonia.Controls.Metadata;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Presenters;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
 using Avalonia.Media;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Markdig.Syntax;
 using TextMateSharp.Grammars;
@@ -17,18 +20,56 @@ namespace LiveMarkdown.Avalonia;
 /// Represents a code block in a Markdown document.
 /// This control is used to display code snippets with optional syntax highlighting.
 /// </summary>
-[TemplatePart(CodeTextBlockName, typeof(MarkdownTextBlock), IsRequired = true)]
+/// <remarks>
+/// Content is the owned CodeTextBlock. Templates present that instance rather than creating a
+/// replacement text block, so search, syntax highlighting, and selection survive template changes.
+/// </remarks>
+[TemplatePart("PART_ContentPresenter", typeof(ContentPresenter), IsRequired = false)]
 [TemplatePart(ScrollViewerName, typeof(ScrollViewer), IsRequired = false)]
 [TemplatePart(LanguageTextBlockName, typeof(TextBlock), IsRequired = false)]
 [TemplatePart(ToggleTextWrapButtonName, typeof(ToggleButton), IsRequired = false)]
 [TemplatePart(CopyButtonName, typeof(Button), IsRequired = false)]
-public class CodeBlock : TemplatedControl
+public class CodeBlock : MarkdownContentControl
 {
-    private const string ScrollViewerName = "PART_ScrollViewer";
-    private const string CodeTextBlockName = "PART_CodeTextBlock";
-    private const string LanguageTextBlockName = "PART_LanguageTextBlock";
-    private const string ToggleTextWrapButtonName = "PART_ToggleTextWrapButton";
-    private const string CopyButtonName = "PART_CopyButton";
+    /// <summary>
+    /// Gets the template part name for the content presenter.
+    /// </summary>
+    public new const string ContentPresenterPartName = MarkdownContentControl.ContentPresenterPartName;
+
+    /// <summary>
+    /// Gets the template part name for the code scroll viewer.
+    /// </summary>
+    public const string ScrollViewerName = "PART_ScrollViewer";
+
+    /// <summary>
+    /// Gets the template part name for the language indicator text block.
+    /// </summary>
+    public const string LanguageTextBlockName = "PART_LanguageTextBlock";
+
+    /// <summary>
+    /// Gets the template part name for the wrap-toggle button.
+    /// </summary>
+    public const string ToggleTextWrapButtonName = "PART_ToggleTextWrapButton";
+
+    /// <summary>
+    /// Gets the template part name for the copy button.
+    /// </summary>
+    public const string CopyButtonName = "PART_CopyButton";
+
+    /// <summary>
+    /// Defines the <see cref="HeaderBackground"/> property.
+    /// </summary>
+    public static readonly StyledProperty<IBrush?> HeaderBackgroundProperty =
+        AvaloniaProperty.Register<CodeBlock, IBrush?>(nameof(HeaderBackground));
+
+    /// <summary>
+    /// Gets or sets the background of the language and action header in the default template.
+    /// </summary>
+    public IBrush? HeaderBackground
+    {
+        get => GetValue(HeaderBackgroundProperty);
+        set => SetValue(HeaderBackgroundProperty, value);
+    }
 
     /// <summary>
     /// Defines the <see cref="AutoSyntaxHighlight"/> property.
@@ -160,6 +201,7 @@ public class CodeBlock : TemplatedControl
         get => Inlines.Text;
         set
         {
+            CancelPendingHighlight();
             Inlines.Clear();
             if (value is null) return;
 
@@ -168,7 +210,7 @@ public class CodeBlock : TemplatedControl
             var lines = value.Split(["\r\n", "\r", "\n"], StringSplitOptions.None);
             for (var i = 0; i < lines.Length; i++)
             {
-                Inlines.Add(lines[i]);
+                Inlines.Add(new Run(lines[i]));
                 if (i < lines.Length - 1) Inlines.Add(new LineBreak());
             }
             isApplyingSyntaxHighlighting = false;
@@ -180,14 +222,18 @@ public class CodeBlock : TemplatedControl
     /// <summary>
     /// Gets the inline collection containing the code content.
     /// </summary>
-    public InlineCollection Inlines { get; } = new();
+    /// <remarks>
+    /// This collection is retained inside a span in <see cref="CodeTextBlock"/>. Edit this
+    /// collection rather than replacing the text control's presentation inlines.
+    /// </remarks>
+    public InlineCollection Inlines => _codeSpan.Inlines;
 
     /// <summary>
     /// Defines the <see cref="CopyingToClipboard"/> event.
     /// Handle this event to perform custom actions when the code block is copying to clipboard and prevent the default behavior by setting <see cref="RoutedEventArgs.Handled"/> to true.
     /// </summary>
     public static readonly RoutedEvent<RoutedEventArgs> CopyingToClipboardEvent =
-        RoutedEvent.Register<TextBox, RoutedEventArgs>(nameof(CopyingToClipboard), RoutingStrategies.Bubble);
+        RoutedEvent.Register<CodeBlock, RoutedEventArgs>(nameof(CopyingToClipboard), RoutingStrategies.Bubble);
 
     /// <summary>
     /// Raised when the code block is copying to clipboard.
@@ -199,36 +245,60 @@ public class CodeBlock : TemplatedControl
     }
 
     /// <summary>
-    /// Gets the <see cref="MarkdownTextBlock"/> control defined in the template, which is used to display the code content with syntax highlighting.
+    /// Identifies the <see cref="SyntaxHighlightRequested"/> routed event.
     /// </summary>
-    public MarkdownTextBlock? CodeTextBlock { get; private set; }
+    public static readonly RoutedEvent<SyntaxHighlightRequestedEventArgs> SyntaxHighlightRequestedEvent =
+        RoutedEvent.Register<CodeBlock, SyntaxHighlightRequestedEventArgs>(nameof(SyntaxHighlightRequested), RoutingStrategies.Bubble);
+
+    /// <summary>
+    /// Raised before syntax highlighting runs so applications can customize synchronous or background preparation.
+    /// Set <see cref="RoutedEventArgs.Handled"/> to <see langword="true"/> and invoke
+    /// <see cref="SyntaxHighlightRequestedEventArgs.Prepare"/> followed by <see cref="SyntaxHighlightRequestedEventArgs.Complete"/>
+    /// to run preparation off the UI thread.
+    /// </summary>
+    public event EventHandler<SyntaxHighlightRequestedEventArgs>? SyntaxHighlightRequested
+    {
+        add => AddHandler(SyntaxHighlightRequestedEvent, value);
+        remove => RemoveHandler(SyntaxHighlightRequestedEvent, value);
+    }
+
+    /// <summary>
+    /// Gets the persistent text control owned by this code block, available before template realization.
+    /// </summary>
+    public MarkdownTextBlock CodeTextBlock { get; } = new();
 
     /// <summary>
     /// Gets or sets the Markdown source span represented by the code text layout.
-    /// The value is retained until the template text block is available.
+    /// The value is applied to the persistent text control.
     /// </summary>
-    internal SourceSpan SourceSpan
+    public SourceSpan SourceSpan
     {
         get;
         set
         {
             field = value;
-            if (CodeTextBlock is not null) CodeTextBlock.SourceSpan = value;
+            CodeTextBlock.SourceSpan = value;
         }
     }
 
-    private ScrollViewer? _scrollViewer;
-    private IDisposable? _copyButtonClickedSubscription;
+    internal MarkdownRenderer? ActiveRoutingOwner { get; set; }
+
+    internal bool IsBatchUpdating { get; set; }
+
+    private readonly Span _codeSpan = new();
     private bool isApplyingSyntaxHighlighting; // prevent re-entrance
     private string? _textBeforeTemplateReveal;
     private long _templateRevealTimestamp;
+    private int _highlightGeneration;
+    private CancellationTokenSource? _highlightCts;
+    private (string Language, ThemeName ColorTheme, string? CustomColorTheme)? _pendingHighlightKey;
 
     internal (string Text, int LineCount)? BeginRevealUpdate(MarkdownRenderer renderer)
     {
-        if (CodeTextBlock is { } text && text.IsAttachedToVisualTree())
+        if (CodeTextBlock.IsAttachedToVisualTree())
         {
             _textBeforeTemplateReveal = null;
-            return renderer.BeginRevealUpdate(text);
+            return renderer.BeginRevealUpdate(CodeTextBlock);
         }
 
         // A new node is populated before its template is realized. Retain the first
@@ -244,7 +314,7 @@ public class CodeBlock : TemplatedControl
                 _textBeforeTemplateReveal = string.Empty;
             }
             else if (GetValue(MarkdownTextBlock.StreamingRevealModeProperty) != MarkdownStreamingRevealMode.None ||
-                     CodeTextBlock is { IsStreamingRevealEnabled: true })
+                     CodeTextBlock.IsStreamingRevealEnabled)
             {
                 _textBeforeTemplateReveal = Inlines.LayoutText;
             }
@@ -259,15 +329,15 @@ public class CodeBlock : TemplatedControl
 
     internal void TryRevealTemplateText()
     {
-        if (_textBeforeTemplateReveal is not { } previous || CodeTextBlock is not { } text || !text.IsAttachedToVisualTree())
+        if (_textBeforeTemplateReveal is not { } previous || !CodeTextBlock.IsAttachedToVisualTree())
         {
             return;
         }
 
         _textBeforeTemplateReveal = null;
-        if (text.IsStreamingRevealEnabled && this.FindAncestorOfType<MarkdownRenderer>() is { } renderer)
+        if (CodeTextBlock.IsStreamingRevealEnabled && this.FindAncestorOfType<MarkdownRenderer>() is { } renderer)
         {
-            renderer.RevealDeferredText(text, (previous, previous.Length == 0 ? 0 : -1), _templateRevealTimestamp);
+            renderer.RevealDeferredText(CodeTextBlock, (previous, previous.Length == 0 ? 0 : -1), _templateRevealTimestamp);
         }
     }
 
@@ -283,12 +353,34 @@ public class CodeBlock : TemplatedControl
     /// </summary>
     public CodeBlock()
     {
+        // Keep the public collection inside a persistent span. Avalonia optimizes Add(string)
+        // on an empty TextBlock collection into Text, which bypasses collection notifications
+        // and cannot be removed by Inlines.Clear(). The outer span keeps this layout complex,
+        // so additions, replacement, copying, and highlighting share one inline source.
+        CodeTextBlock.Inlines!.Add(_codeSpan);
+        Content = CodeTextBlock;
+        CodeTextBlock.Bind(TextBlock.FontFamilyProperty, this.GetObservable(FontFamilyProperty));
+        CodeTextBlock.Bind(TextBlock.FontSizeProperty, this.GetObservable(FontSizeProperty));
+        CodeTextBlock.Bind(TextBlock.FontWeightProperty, this.GetObservable(FontWeightProperty));
+        CodeTextBlock.Bind(TextBlock.FontStyleProperty, this.GetObservable(FontStyleProperty));
+        CodeTextBlock.Bind(TextBlock.FontStretchProperty, this.GetObservable(FontStretchProperty));
+        CodeTextBlock.Bind(TextBlock.ForegroundProperty, this.GetObservable(ForegroundProperty));
+        CodeTextBlock.Bind(TextBlock.TextWrappingProperty, this.GetObservable(TextWrappingProperty));
+        Inlines.Invalidated += (_, _) => CodeTextBlock.InvalidateTextContent();
         Inlines.CollectionChanged += HandleInlinesChanged;
+
+        // Handle the current template button through its event route instead of subscribing
+        // to a part that Avalonia may cache and reuse without calling OnApplyTemplate again.
+        // Removed template buttons have no route to this owner and retain no handler to it.
+        AddHandler(Button.ClickEvent, HandleCopyButtonClick, RoutingStrategies.Bubble, handledEventsToo: true);
     }
 
     private void HandleInlinesChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        HighlightSyntax();
+        if (!IsBatchUpdating)
+        {
+            HighlightSyntax();
+        }
     }
 
     /// <summary>
@@ -299,32 +391,7 @@ public class CodeBlock : TemplatedControl
     {
         base.OnApplyTemplate(e);
 
-        if (_copyButtonClickedSubscription is not null)
-        {
-            _copyButtonClickedSubscription.Dispose();
-            _copyButtonClickedSubscription = null;
-        }
-
-        CodeTextBlock = e.NameScope.Find<MarkdownTextBlock>(CodeTextBlockName);
-        if (CodeTextBlock is null)
-        {
-            throw new InvalidOperationException($"{CodeTextBlockName} is not found in the template.");
-        }
-
-        CodeTextBlock.Inlines = Inlines;
-        CodeTextBlock.SourceSpan = SourceSpan;
         TryRevealTemplateText();
-
-        _scrollViewer = e.NameScope.Find<ScrollViewer>(ScrollViewerName);
-
-        if (e.NameScope.Find<Button>(CopyButtonName) is { } copyButton)
-        {
-            _copyButtonClickedSubscription = copyButton.AddDisposableHandler(
-                Button.ClickEvent,
-                HandleCopyButtonClick,
-                RoutingStrategies.Bubble,
-                true);
-        }
     }
 
     /// <summary>
@@ -337,7 +404,7 @@ public class CodeBlock : TemplatedControl
 
         if (change.Property == LanguageProperty)
         {
-            if (AutoSyntaxHighlight) HighlightSyntax();
+            if (AutoSyntaxHighlight && !IsBatchUpdating) HighlightSyntax();
         }
         else if (change.Property == ColorThemeProperty)
         {
@@ -352,9 +419,11 @@ public class CodeBlock : TemplatedControl
             if (change.NewValue is true)
             {
                 Inlines.CollectionChanged += HandleInlinesChanged;
+                HighlightSyntax();
             }
             else
             {
+                CancelPendingHighlight();
                 Inlines.CollectionChanged -= HandleInlinesChanged;
             }
         }
@@ -372,12 +441,38 @@ public class CodeBlock : TemplatedControl
                 (ScrollBarVisibility.Disabled, ScrollBarVisibility.Auto);
             RaisePropertyChanged(HorizontalScrollBarVisibilityProperty, scrollBarVisibilityOldValue, scrollBarVisibilityNewValue);
 
-            if (_scrollViewer is not null && CodeTextBlock is not null)
+            // Only use a currently realized template part. Do not keep an obsolete viewport
+            // alive or assume that a Template property change has already rebuilt the tree.
+            var scrollViewer = this.GetVisualDescendants()
+                .OfType<ScrollViewer>()
+                .FirstOrDefault(viewer => viewer.Name == ScrollViewerName && viewer.TemplatedParent == this);
+            if (scrollViewer is not null)
             {
-                CodeTextBlock.Width = _scrollViewer.Viewport.Width;
+                var originalWidth = CodeTextBlock.Width;
+                CodeTextBlock.SetCurrentValue(WidthProperty, scrollViewer.Viewport.Width);
                 CodeTextBlock.UpdateLayout(); // fix bug that the text block does not resize correctly
-                CodeTextBlock.Width = double.NaN;
+                CodeTextBlock.SetCurrentValue(WidthProperty, originalWidth);
             }
+        }
+    }
+
+    /// <summary>
+    /// Applies a precomputed <see cref="HighlightedCode"/> snapshot to this code block on the UI thread.
+    /// </summary>
+    /// <param name="highlighted">The precomputed highlighted result.</param>
+    public void ApplyHighlightedCode(HighlightedCode highlighted)
+    {
+        ArgumentNullException.ThrowIfNull(highlighted);
+
+        CancelPendingHighlight();
+        isApplyingSyntaxHighlighting = true;
+        try
+        {
+            SyntaxHighlighting.Apply(Inlines, highlighted);
+        }
+        finally
+        {
+            isApplyingSyntaxHighlighting = false;
         }
     }
 
@@ -389,10 +484,81 @@ public class CodeBlock : TemplatedControl
         if (isApplyingSyntaxHighlighting) return;
         if (string.IsNullOrWhiteSpace(Language) || Inlines.Count == 0) return;
 
+        var language = Language.Trim().ToLowerInvariant();
+        var colorTheme = ColorTheme;
+        var customColorTheme = CustomColorTheme;
+        var key = (language, colorTheme, customColorTheme);
+        if (_pendingHighlightKey == key) return;
+
+        CancelPendingHighlight();
+
+        var isWarm = SyntaxHighlighting.IsWarm(language, colorTheme, customColorTheme);
+        var generation = ++_highlightGeneration;
+        var cts = new CancellationTokenSource();
+        var token = cts.Token;
+        var completedInline = false;
+
+        var args = new SyntaxHighlightRequestedEventArgs(
+            SyntaxHighlightRequestedEvent,
+            this,
+            language,
+            colorTheme,
+            customColorTheme,
+            isWarm,
+            token,
+            () =>
+            {
+                if (generation != _highlightGeneration || token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                completedInline = true;
+                if (ReferenceEquals(_highlightCts, cts))
+                {
+                    _highlightCts = null;
+                    _pendingHighlightKey = null;
+                }
+
+                cts.Dispose();
+                if (string.IsNullOrWhiteSpace(Language) || Inlines.Count == 0)
+                {
+                    return;
+                }
+
+                FormatInlinesCore(Language.Trim().ToLowerInvariant(), ColorTheme, CustomColorTheme);
+            });
+
+        RaiseEvent(args);
+        if (!args.Handled && !completedInline && this.GetLogicalParent() is null && ActiveRoutingOwner is { } routingOwner)
+        {
+            routingOwner.RaiseEvent(args);
+        }
+
+        if (!args.Handled && !completedInline)
+        {
+            cts.Dispose();
+            FormatInlinesCore(language, colorTheme, customColorTheme);
+            return;
+        }
+
+        if (!completedInline && generation == _highlightGeneration && !token.IsCancellationRequested)
+        {
+            _highlightCts = cts;
+            _pendingHighlightKey = key;
+        }
+        else if (!completedInline)
+        {
+            cts.Dispose();
+        }
+    }
+
+    private void FormatInlinesCore(string language, ThemeName colorTheme, string? customColorTheme)
+    {
         isApplyingSyntaxHighlighting = true;
         try
         {
-            SyntaxHighlighting.Create(Language.ToLowerInvariant()).FormatInlines(Inlines, ColorTheme, CustomColorTheme);
+            SyntaxHighlighting.Create(language).FormatInlines(Inlines, colorTheme, customColorTheme);
         }
         finally
         {
@@ -400,11 +566,32 @@ public class CodeBlock : TemplatedControl
         }
     }
 
+    private void CancelPendingHighlight()
+    {
+        _highlightGeneration++;
+        _pendingHighlightKey = null;
+        if (_highlightCts is not { } cts)
+        {
+            return;
+        }
+
+        _highlightCts = null;
+        cts.Cancel();
+        cts.Dispose();
+    }
+
     private async void HandleCopyButtonClick(object? sender, RoutedEventArgs e)
     {
         try
         {
-            var copyEventArgs = new RoutedEventArgs(CopyingToClipboardEvent);
+            if (e.Source is not Button { Name: CopyButtonName } button || button.TemplatedParent != this)
+            {
+                return;
+            }
+
+            if (button.Command is not null) return;
+
+            var copyEventArgs = new RoutedEventArgs(CopyingToClipboardEvent, this);
             RaiseEvent(copyEventArgs);
             if (copyEventArgs.Handled) return;
 
@@ -429,6 +616,94 @@ public class CodeBlock : TemplatedControl
             {
                 MarkdownRenderer.VerboseLogger.Value.Log(this, "Failed to copy code to clipboard: {Message}", ex.Message);
             }
+        }
+    }
+}
+
+/// <summary>
+/// Provides data for the <see cref="CodeBlock.SyntaxHighlightRequested"/> event, allowing handlers
+/// to intercept grammar/theme preparation and schedule it off the UI thread.
+/// </summary>
+public sealed class SyntaxHighlightRequestedEventArgs : RoutedEventArgs
+{
+    private readonly Action _completeOnUiThread;
+    private int _isCompleted;
+
+    /// <summary>
+    /// Gets the normalized language identifier for the code block.
+    /// </summary>
+    public string Language { get; }
+
+    /// <summary>
+    /// Gets the built-in color theme for the code block.
+    /// </summary>
+    public ThemeName ColorTheme { get; }
+
+    /// <summary>
+    /// Gets the optional custom theme name for the code block.
+    /// </summary>
+    public string? CustomColorTheme { get; }
+
+    /// <summary>
+    /// Gets whether the language grammar and resolved theme are already cached in memory.
+    /// </summary>
+    public bool IsWarm { get; }
+
+    /// <summary>
+    /// Gets the cancellation token signaled when the code block changes language, theme, or clears content.
+    /// </summary>
+    public CancellationToken CancellationToken { get; }
+
+    internal SyntaxHighlightRequestedEventArgs(
+        RoutedEvent routedEvent,
+        object source,
+        string language,
+        ThemeName colorTheme,
+        string? customColorTheme,
+        bool isWarm,
+        CancellationToken cancellationToken,
+        Action completeOnUiThread)
+        : base(routedEvent, source)
+    {
+        Language = language;
+        ColorTheme = colorTheme;
+        CustomColorTheme = customColorTheme;
+        IsWarm = isWarm;
+        CancellationToken = cancellationToken;
+        _completeOnUiThread = completeOnUiThread;
+    }
+
+    /// <summary>
+    /// Pre-loads the target grammar and theme caches. Safe to call on any thread.
+    /// </summary>
+    public void Prepare()
+    {
+        if (CancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        SyntaxHighlighting.WarmUp(Language, ColorTheme, CustomColorTheme);
+    }
+
+    /// <summary>
+    /// Completes syntax highlighting on the UI thread using the code block's latest inline content.
+    /// Safe to call from any thread; calls after the first or after cancellation are ignored.
+    /// </summary>
+    public void Complete()
+    {
+        if (CancellationToken.IsCancellationRequested || Interlocked.Exchange(ref _isCompleted, 1) != 0)
+        {
+            return;
+        }
+
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            _completeOnUiThread();
+        }
+        else
+        {
+            Dispatcher.UIThread.Post(_completeOnUiThread, DispatcherPriority.Normal);
         }
     }
 }

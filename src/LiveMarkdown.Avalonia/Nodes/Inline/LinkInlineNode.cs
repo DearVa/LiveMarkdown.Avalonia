@@ -1,4 +1,5 @@
 ﻿using System.Runtime.CompilerServices;
+using System.Text;
 using Avalonia.Controls;
 using Markdig.Syntax.Inlines;
 
@@ -30,14 +31,9 @@ public class LinkInlineNode() : InlinesNode<LinkInline>(new Link())
 
         if (linkInline.IsImage)
         {
-            Image img;
-            if (inlineHyperlink.Image is { } image)
+            if (inlineHyperlink.ImageContent is null)
             {
-                img = image;
-            }
-            else
-            {
-                inlineHyperlink.Image = img = new Image
+                inlineHyperlink.ImageContent = new MarkdownImage
                 {
                     Classes = { "Link" },
                 };
@@ -58,7 +54,17 @@ public class LinkInlineNode() : InlinesNode<LinkInline>(new Link())
             }
 
             inlineHyperlink.HRef = uri;
-            AsyncImageLoader.SetSource(img, uri?.ToString());
+            if (inlineHyperlink.ImageContent is MarkdownImage markdownImage)
+            {
+                markdownImage.AltText = ExtractAltText(linkInline);
+                markdownImage.IsLinked = HasOuterLinkAncestor(linkInline);
+                markdownImage.Source = uri?.ToString();
+            }
+            else if (inlineHyperlink.Image is { } image)
+            {
+                // Preserve images supplied through the existing Link.Image API across updates.
+                AsyncImageLoader.SetSource(image, uri?.ToString());
+            }
         }
         else
         {
@@ -68,5 +74,57 @@ public class LinkInlineNode() : InlinesNode<LinkInline>(new Link())
         }
 
         return true;
+    }
+
+    private static bool HasOuterLinkAncestor(Inline inline)
+    {
+        for (var parent = inline.Parent; parent is not null; parent = parent.Parent)
+        {
+            if (parent is LinkInline { IsImage: false })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string? ExtractAltText(ContainerInline container)
+    {
+        var sb = new StringBuilder();
+        AppendPlainText(container, sb);
+        var text = sb.ToString().Trim();
+        return text.Length > 0 ? text : null;
+    }
+
+    private static void AppendPlainText(ContainerInline container, StringBuilder sb)
+    {
+        foreach (var child in container)
+        {
+            switch (child)
+            {
+                case LiteralInline literal:
+                    sb.Append(literal.Content.AsSpan());
+                    break;
+                case Markdig.Syntax.Inlines.CodeInline code:
+                    sb.Append(code.Content);
+                    break;
+                case LineBreakInline:
+                    sb.Append(' ');
+                    break;
+                case HtmlEntityInline entity:
+                    sb.Append(entity.Transcoded.AsSpan());
+                    break;
+                case AutolinkInline autolink:
+                    sb.Append(autolink.Url);
+                    break;
+                case DelimiterInline delimiter:
+                    sb.Append(delimiter.ToLiteral());
+                    break;
+                case ContainerInline nested:
+                    AppendPlainText(nested, sb);
+                    break;
+            }
+        }
     }
 }

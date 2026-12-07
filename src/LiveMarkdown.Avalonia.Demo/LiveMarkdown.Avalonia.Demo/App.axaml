@@ -42,7 +42,7 @@
         <Setter Property="Foreground" Value="{DynamicResource QuoteColor}"/>
       </Style>
 
-      <Style Selector="^ Border.QuoteBlock">
+      <Style Selector="^ md|MarkdownQuote">
         <Setter Property="BorderBrush" Value="{DynamicResource QuoteColor}"/>
       </Style>
 

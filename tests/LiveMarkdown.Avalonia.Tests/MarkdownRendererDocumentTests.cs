@@ -14,16 +14,17 @@ namespace LiveMarkdown.Avalonia.Tests;
 public class MarkdownRendererDocumentTests
 {
     [Test]
-    public void CodeInline_DefaultBorderPropertiesPreserveExistingAppearance()
-    {
-        var inline = new CodeInline();
-
-        Assert.Multiple(() =>
+    public Task CodeInline_DefaultBorderPropertiesPreserveExistingAppearance() =>
+        HeadlessSession.Current.Dispatch(() =>
         {
-            Assert.That(inline.BorderBrush, Is.Null);
-            Assert.That(inline.BorderThickness, Is.EqualTo(0));
-        });
-    }
+            var inline = new CodeInline();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(inline.BorderBrush, Is.Null);
+                Assert.That(inline.BorderThickness, Is.EqualTo(0));
+            });
+        }, CancellationToken.None);
 
     private HeadlessUnitTestSession session = null!;
 
@@ -78,7 +79,9 @@ public class MarkdownRendererDocumentTests
 
                 try
                 {
-                    Assert.That(GetRenderedText(renderer), Is.EqualTo(new[] { "Heading", "Body" }));
+                    Assert.That(renderer.EnumerateTextBlocks().Select(block => block.ActualText),
+                        Is.EqualTo(new[] { "Heading", "Body" }));
+                    Assert.That(renderer.GetVisualDescendants(), Is.Empty);
                     window.Show();
                     return renderer.FirstMeasureText;
                 }
@@ -134,7 +137,7 @@ public class MarkdownRendererDocumentTests
     }
 
     [Test]
-    public async Task DocumentUpdate_ReplacedWhileDetached_UpdatesExistingVisualTreeSynchronously()
+    public async Task DocumentUpdate_ReplacedWhileDetached_UpdatesExistingContentSynchronously()
     {
         var result = await session.Dispatch(
             () =>
@@ -144,12 +147,12 @@ public class MarkdownRendererDocumentTests
                     DocumentUpdate = new MarkdownDocumentUpdate.Full(
                         Markdown.Parse("old content", MarkdownUpdateProducer.DefaultPipeline)),
                 };
-                var originalBlock = renderer.GetVisualDescendants().OfType<MarkdownTextBlock>().Single();
+                var originalBlock = renderer.EnumerateTextBlocks().Single();
 
                 renderer.DocumentUpdate = new MarkdownDocumentUpdate.Full(
                     Markdown.Parse("new content", MarkdownUpdateProducer.DefaultPipeline));
 
-                var updatedBlock = renderer.GetVisualDescendants().OfType<MarkdownTextBlock>().Single();
+                var updatedBlock = renderer.EnumerateTextBlocks().Single();
                 return (originalBlock, updatedBlock, updatedBlock.ActualText);
             },
             CancellationToken.None);
@@ -372,7 +375,7 @@ public class MarkdownRendererDocumentTests
                     new ObservableStringBuilderChangedEventArgs(3, 13, 16, 1));
                 var renderer = new MarkdownRenderer { DocumentUpdate = update };
 
-                return GetRenderedText(renderer);
+                return renderer.EnumerateTextBlocks().Select(block => block.ActualText).ToArray();
             },
             CancellationToken.None);
 
@@ -380,7 +383,7 @@ public class MarkdownRendererDocumentTests
     }
 
     [Test]
-    public async Task MarkdownBuilder_SetWhileDetached_ProducesCompleteVisualTree()
+    public async Task MarkdownBuilder_SetWhileDetached_ProducesCompleteContent()
     {
         var documentReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var renderer = await session.Dispatch(
@@ -403,7 +406,7 @@ public class MarkdownRendererDocumentTests
         var result = await session.Dispatch(
             () =>
             {
-                var renderedText = GetRenderedText(renderer);
+                var renderedText = renderer.EnumerateTextBlocks().Select(block => block.ActualText).ToArray();
                 renderer.MarkdownBuilder = null;
                 return (renderer.DocumentUpdate, renderedText);
             },
@@ -499,7 +502,7 @@ public class MarkdownRendererDocumentTests
 
         await WaitForDocumentAsync(documentReady.Task);
         var renderedText = await session.Dispatch(
-            () => GetRenderedText(renderer),
+            () => renderer.EnumerateTextBlocks().Select(block => block.ActualText).ToArray(),
             CancellationToken.None);
 
         Assert.That(renderedText, Is.EqualTo(new[] { "external content" }));
@@ -671,10 +674,13 @@ public class MarkdownRendererDocumentTests
     {
         public string[]? FirstMeasureText { get; private set; }
 
+        protected override Type StyleKeyOverride => typeof(MarkdownRenderer);
+
         protected override Size MeasureOverride(Size availableSize)
         {
+            var result = base.MeasureOverride(availableSize);
             FirstMeasureText ??= GetRenderedText(this);
-            return base.MeasureOverride(availableSize);
+            return result;
         }
     }
 }

@@ -1,5 +1,6 @@
 ﻿using Avalonia.Controls;
 using Avalonia.Controls.Documents;
+using Avalonia.Media;
 using Markdig.Extensions.TaskLists;
 
 namespace LiveMarkdown.Avalonia;
@@ -23,9 +24,11 @@ public class TaskListNode : InlineNode<TaskList>
     {
         Inline = new InlineUIContainer
         {
+            BaselineAlignment = BaselineAlignment.Center,
             Classes = { "TaskList" },
             Child = checkBox = new CheckBox
             {
+                Focusable = false,
                 Classes = { "TaskList" }
             }
         };

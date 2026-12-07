@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.LogicalTree;
 using Avalonia.Media;
+using Avalonia.Threading;
 using Markdig;
 using Mermaider;
 using Mermaider.Layout;
@@ -843,6 +844,102 @@ public class MermaidPresenterTests
             Assert.That(vennRenderer.MeasureDiagram(venn).Width, Is.GreaterThan(vennDefault.Width));
         });
     }
+
+    [Test]
+    public Task EnsureStateAndErrorChanges_DoNotEmitSpuriousHasErrorChanges() =>
+        HeadlessSession.Current.Dispatch(() =>
+        {
+            var presenter = new MermaidPresenter { Text = "invalid mermaid #1" };
+            var hasErrorNotifications = new List<bool>();
+            presenter.PropertyChanged += (_, args) =>
+            {
+                if (args.Property == MermaidPresenter.HasErrorProperty)
+                {
+                    hasErrorNotifications.Add((bool)args.NewValue!);
+                }
+            };
+
+            presenter.EnsureState();
+            Assert.That(presenter.HasError, Is.True);
+            Assert.That(presenter.HasDiagram, Is.False);
+            Assert.That(hasErrorNotifications, Is.EqualTo(new[] { true }));
+
+            // Changing from one invalid diagram to another keeps HasError true without re-raising false -> true.
+            presenter.Text = "invalid mermaid #2";
+            presenter.EnsureState();
+            Assert.That(presenter.HasError, Is.True);
+            Assert.That(hasErrorNotifications, Is.EqualTo(new[] { true }));
+
+            presenter.Text = "flowchart LR\nA-->B";
+            presenter.EnsureState();
+            Assert.That(presenter.HasError, Is.False);
+            Assert.That(presenter.HasDiagram, Is.True);
+            Assert.That(hasErrorNotifications, Is.EqualTo(new[] { true, false }));
+        }, CancellationToken.None);
+
+    [Test]
+    public Task Document_ParseOffThreadAndAssign_SkipsReparseOnRemeasure() =>
+        HeadlessSession.Current.Dispatch(async () =>
+        {
+            var provider = new CountingLayoutProvider(Mermaider.MermaidRenderer.LayoutProvider);
+            var options = new MermaidRenderOptions { LayoutProvider = provider };
+            const string source = "flowchart LR\nA-->B";
+
+            var document = await Task.Run(() => MermaidDocument.Parse(source, options));
+            Assert.That(document.HasDiagram, Is.True);
+            Assert.That(document.DiagramType, Is.EqualTo(DiagramType.Flowchart));
+            Assert.That(provider.FlowchartCalls, Is.EqualTo(1));
+
+            var presenter = new MermaidPresenter
+            {
+                RenderOptions = options,
+                Document = document
+            };
+
+            presenter.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            presenter.Measure(new Size(400, 300));
+
+            Assert.That(presenter.HasDiagram, Is.True);
+            Assert.That(presenter.DesiredSize.Width, Is.GreaterThan(0));
+            Assert.That(provider.FlowchartCalls, Is.EqualTo(1));
+        }, CancellationToken.None);
+
+    [Test]
+    public Task MarkdownMermaid_UpdateWithSameSourceWhileLoading_DoesNotCancelInFlightBuild() =>
+        HeadlessSession.Current.Dispatch(async () =>
+        {
+            const string source = "flowchart LR\nA-->B";
+            var mermaid = new MarkdownMermaid();
+            MermaidBuildRequestedEventArgs? captured = null;
+            var eventCount = 0;
+
+            mermaid.BuildRequested += (_, args) =>
+            {
+                eventCount++;
+                args.Handled = true;
+                captured = args;
+            };
+
+            mermaid.Update(source, isOpen: false);
+            Assert.That(eventCount, Is.EqualTo(1));
+            Assert.That(mermaid.IsLoading, Is.True);
+            Assert.That(captured, Is.Not.Null);
+
+            mermaid.Update(source, isOpen: false);
+            Assert.That(eventCount, Is.EqualTo(1));
+            Assert.That(mermaid.IsLoading, Is.True);
+            Assert.That(captured!.CancellationToken.IsCancellationRequested, Is.False);
+
+            await Task.Run(() => captured.Complete(captured.Build()));
+            for (var attempt = 0; attempt < 50 && !mermaid.IsDiagramReady; attempt++)
+            {
+                Dispatcher.UIThread.RunJobs();
+                await Task.Delay(10);
+            }
+
+            Assert.That(mermaid.IsLoading, Is.False);
+            Assert.That(mermaid.IsDiagramReady, Is.True);
+        }, CancellationToken.None);
 
     private static void AssertMermaidMeasures(string text, MermaidRenderOptions? options = null)
     {

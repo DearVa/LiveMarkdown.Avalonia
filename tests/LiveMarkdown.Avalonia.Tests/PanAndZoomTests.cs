@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Media;
 using NUnit.Framework;
 
 namespace LiveMarkdown.Avalonia.Tests;
@@ -20,6 +21,7 @@ public class PanAndZoomTests
         Assert.That(control.MaxZoom, Is.EqualTo(8));
         Assert.That(control.FitToViewport, Is.False);
         Assert.That(control.ClipToBounds, Is.True);
+        Assert.That(control.Background, Is.SameAs(Brushes.Transparent));
     }
 
     [Test]
@@ -127,6 +129,29 @@ public class PanAndZoomTests
         Assert.That(control.Scale, Is.EqualTo(0.5).Within(0.0001));
         Assert.That(control.Offset.X, Is.EqualTo(20).Within(0.0001));
         Assert.That(control.Offset.Y, Is.EqualTo(135).Within(0.0001));
+    }
+
+    [Test]
+    public void SetViewAndZoomHelpers_UpdateScaleAndOffset_AndPreserveUserView()
+    {
+        var control = CreateFittedControl();
+        var fitScale = control.Scale;
+
+        control.ZoomIn();
+        Assert.That(control.Scale, Is.GreaterThan(fitScale));
+
+        control.SetActualSize();
+        Assert.That(control.Scale, Is.EqualTo(1).Within(0.0001));
+
+        control.ResetView();
+        Assert.That(control.Scale, Is.EqualTo(fitScale).Within(0.0001));
+
+        control.SetView(2.5, new Vector(42, -18));
+        control.Measure(new Size(300, 300));
+        control.Arrange(new Rect(0, 0, 300, 300));
+
+        Assert.That(control.Scale, Is.EqualTo(2.5).Within(0.0001));
+        Assert.That(control.Offset, Is.EqualTo(new Vector(42, -18)));
     }
 
     private static PanAndZoom CreateFittedControl()

@@ -1,4 +1,4 @@
-﻿// @author https://github.com/DearVa
+// @author https://github.com/DearVa
 // @author https://github.com/AuroraZiling
 
 using System.Windows.Input;
@@ -18,9 +18,33 @@ namespace LiveMarkdown.Avalonia;
 public class Link : Span
 {
     /// <summary>
-    /// Gets or sets the image of the link. If set to null, the link will display a selectable text block instead.
+    /// Gets or sets the image of the link. For a templated Markdown image, this returns
+    /// its persistent Image so existing loader configuration remains available.
     /// </summary>
     public Image? Image
+    {
+        get => ImageContent switch
+        {
+            MarkdownImage markdownImage => markdownImage.Image,
+            Image image => image,
+            _ => null
+        };
+        set
+        {
+            if (value is not null && ReferenceEquals(value, Image))
+            {
+                return;
+            }
+
+            ImageContent = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the image presentation, including a custom templated image control.
+    /// Setting this to null restores the link's text-inline mode.
+    /// </summary>
+    public Control? ImageContent
     {
         get;
         set
@@ -28,8 +52,11 @@ public class Link : Span
             if (value == field) return;
 
             field = value;
-            if (value is null) Inlines.Clear();
-            else Inlines.Add(new InlineUIContainer(value));
+            Inlines.Clear();
+            if (value is not null)
+            {
+                Inlines.Add(new InlineUIContainer(value));
+            }
         }
     }
 

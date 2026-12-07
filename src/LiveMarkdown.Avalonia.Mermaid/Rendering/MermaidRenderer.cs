@@ -44,7 +44,7 @@ public abstract class MermaidRenderer : StyledElement
 
         if (ShouldInvalidatePresenterMeasure(change.Property))
         {
-            owner.InvalidateMeasure();
+            owner.InvalidateDiagramMeasure();
         }
         else
         {

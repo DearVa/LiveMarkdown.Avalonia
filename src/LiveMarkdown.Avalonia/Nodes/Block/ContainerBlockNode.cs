@@ -1,5 +1,4 @@
-﻿using Avalonia.Controls;
-using Avalonia.Layout;
+using Avalonia.Controls;
 using Markdig.Syntax;
 
 namespace LiveMarkdown.Avalonia;
@@ -32,9 +31,21 @@ public abstract class ContainerBlockNode<TContainerBlock> : BlockNode<TContainer
     {
         container = new StackPanel
         {
-            Orientation = Orientation.Vertical
+            Classes = { "MarkdownBlocks" }
         };
         proxy = new MarkdownRenderer.BlocksProxy(container.Children);
+    }
+
+    /// <inheritdoc />
+    public override IEnumerable<MarkdownTextBlock> EnumerateTextBlocks()
+    {
+        for (var i = 0; i < proxy.Count; i++)
+        {
+            foreach (var textBlock in proxy[i].EnumerateTextBlocks())
+            {
+                yield return textBlock;
+            }
+        }
     }
 
     /// <inheritdoc />
@@ -83,6 +94,14 @@ public abstract class ContainerBlockNode<TContainerBlock> : BlockNode<TContainer
             cancellationToken.ThrowIfCancellationRequested();
 
             proxy.RemoveAt(j);
+        }
+
+        var count = proxy.Count;
+        for (var index = 0; index < count; index++)
+        {
+            var classes = proxy[index].Control.Classes;
+            classes.Set("FirstBlock", index == 0);
+            classes.Set("LastBlock", index == count - 1);
         }
 
         return true;

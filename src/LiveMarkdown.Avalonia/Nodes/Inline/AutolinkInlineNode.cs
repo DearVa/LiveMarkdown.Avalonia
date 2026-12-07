@@ -7,7 +7,7 @@ namespace LiveMarkdown.Avalonia;
 /// <summary>
 /// Renders an automatic Markdown link such as <c>&lt;https://example.com&gt;</c>.
 /// </summary>
-public sealed class AutolinkInlineNode : InlineNode<AutolinkInline>
+public class AutolinkInlineNode : InlineNode<AutolinkInline>
 {
     /// <summary>
     /// Gets the link inline rendered by this node.

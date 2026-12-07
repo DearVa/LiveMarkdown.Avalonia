@@ -26,7 +26,7 @@ public enum TextSearchOptions
 }
 
 /// <summary>
-/// Produces local UTF-16 ranges for one rendered Markdown text block.
+/// Produces local UTF-16 ranges for one content-owned Markdown text block.
 /// </summary>
 /// <param name="block">The block currently being searched.</param>
 /// <param name="text">The block's local layout text.</param>
@@ -88,7 +88,7 @@ partial class MarkdownRenderer
     /// <param name="matcher">A matcher that returns ranges in the supplied block-local text.</param>
     /// <param name="highlightName">Registry name used for the result ranges.</param>
     /// <param name="priority">Priority assigned to the result ranges.</param>
-    /// <returns>The concrete block/range pairs in visual document order.</returns>
+    /// <returns>The content-owned block/range pairs in document order, including unrealized content.</returns>
     public IReadOnlyList<TextHighlightMatch> ApplyTextSearch(
         TextSearchMatcher matcher,
         string highlightName = DefaultTextSearchHighlightName,
@@ -100,7 +100,7 @@ partial class MarkdownRenderer
         _textSearchMatcher = matcher;
         _textSearchHighlightName = highlightName;
         _textSearchPriority = priority;
-        ApplyTextSearchCore(GetTextBlocksInRenderer());
+        ApplyTextSearchCore(GetSearchableTextBlocks());
         return TextSearchMatches;
     }
 
@@ -112,7 +112,7 @@ partial class MarkdownRenderer
     /// <param name="options">Case and whole-word options for the convenience matcher.</param>
     /// <param name="highlightName">Registry name used for the result ranges.</param>
     /// <param name="priority">Priority assigned to the result ranges.</param>
-    /// <returns>The concrete block/range pairs in visual document order.</returns>
+    /// <returns>The content-owned block/range pairs in document order, including unrealized content.</returns>
     public IReadOnlyList<TextHighlightMatch> ApplyTextSearch(
         string? query,
         TextSearchOptions options = TextSearchOptions.None,
@@ -137,7 +137,7 @@ partial class MarkdownRenderer
     /// <param name="pattern">The literal search pattern.</param>
     /// <param name="highlightName">Registry name used for the result ranges.</param>
     /// <param name="priority">Priority assigned to the result ranges.</param>
-    /// <returns>The concrete block/range pairs in visual document order.</returns>
+    /// <returns>The content-owned block/range pairs in document order, including unrealized content.</returns>
     public IReadOnlyList<TextHighlightMatch> ApplyTextSearch(
         TextSearchPattern pattern,
         string highlightName = DefaultTextSearchHighlightName,
@@ -188,8 +188,19 @@ partial class MarkdownRenderer
         TextSearchMatches = [];
     }
 
-    private MarkdownTextBlock[] GetTextBlocksInRenderer() =>
-        [.. GetRenderedMarkdownTextBlockDescendants(documentNode.Control)];
+    /// <summary>
+    /// Enumerates the current document's content-owned text controls before or after template realization.
+    /// </summary>
+    /// <remarks>
+    /// Results follow node document order. Only explicitly declared content participates; no control-tree
+    /// traversal adds embedded or decorative text to these results. Override this method
+    /// only when a renderer supplies content outside its document nodes; custom nodes should override
+    /// <see cref="MarkdownNode.EnumerateTextBlocks"/> instead.
+    /// </remarks>
+    public virtual IEnumerable<MarkdownTextBlock> EnumerateTextBlocks() => documentNode.EnumerateTextBlocks();
+
+    private MarkdownTextBlock[] GetSearchableTextBlocks() =>
+        [.. EnumerateTextBlocks().Where(block => block.IsVisible).Distinct()];
 
     internal void InvalidateRenderedTextState()
     {
@@ -209,9 +220,9 @@ partial class MarkdownRenderer
         if (_pendingRenderedTextStateVersion is not { } sourceVersion) return;
 
         _pendingRenderedTextStateVersion = null;
-        var blocks = GetTextBlocksInRenderer();
-        RenderedTextProjection = CreateRenderedTextProjection(sourceVersion, blocks);
-        ApplyTextSearchCore(blocks);
+        MarkdownTextBlock[] renderedBlocks = [.. GetRenderedMarkdownTextBlockDescendants(this)];
+        RenderedTextProjection = CreateRenderedTextProjection(sourceVersion, renderedBlocks);
+        ApplyTextSearchCore(GetSearchableTextBlocks());
     }
 
     private static MarkdownTextProjection CreateRenderedTextProjection(long sourceVersion, MarkdownTextBlock[] blocks)
@@ -289,7 +300,7 @@ partial class MarkdownRenderer
         _textSearchMatcher = (block, text) => matcher(block, text, state);
         _textSearchHighlightName = highlightName;
         _textSearchPriority = priority;
-        ApplyTextSearchCore(GetTextBlocksInRenderer());
+        ApplyTextSearchCore(GetSearchableTextBlocks());
         return TextSearchMatches;
     }
 

@@ -1,4 +1,4 @@
-﻿using Avalonia.Controls;
+using Avalonia.Controls;
 using Markdig.Extensions.Tables;
 
 namespace LiveMarkdown.Avalonia;
@@ -6,10 +6,10 @@ namespace LiveMarkdown.Avalonia;
 /// <summary>
 /// Renders one cell in a Markdown table.
 /// </summary>
-public sealed class TableCellNode : ContainerBlockNode<TableCell>
+public class TableCellNode : ContainerBlockNode<TableCell>
 {
     /// <summary>
-    /// Gets the bordered control that displays the cell.
+    /// Gets the templated control that displays the cell.
     /// </summary>
     public override Control Control { get; }
 
@@ -18,10 +18,10 @@ public sealed class TableCellNode : ContainerBlockNode<TableCell>
     /// </summary>
     public TableCellNode()
     {
-        Control = new Border
+        Control = new MarkdownTableCell
         {
             Classes = { "TableCell" },
-            Child = container
+            Content = container
         };
     }
 }

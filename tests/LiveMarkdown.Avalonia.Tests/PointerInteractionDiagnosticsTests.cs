@@ -183,12 +183,16 @@ public sealed class PointerInteractionDiagnosticsTests
     private sealed class TraceRenderer : MarkdownRenderer
     {
         private readonly PointerInteractionTrace trace;
+        private readonly MarkdownTextBlock[] declaredBlocks;
 
         public TraceRenderer(PointerInteractionTrace trace, MarkdownTextBlock block)
         {
             this.trace = trace;
-            ((Panel)VisualChildren[0]).Children.Add(block);
+            declaredBlocks = [block];
+            ((Panel)Content!).Children.Add(block);
         }
+
+        public override IEnumerable<MarkdownTextBlock> EnumerateTextBlocks() => declaredBlocks;
 
         protected override Type StyleKeyOverride => typeof(MarkdownRenderer);
 

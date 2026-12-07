@@ -2,9 +2,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
-using Mermaider.Layout;
 using Mermaider.Models;
-using Mermaider.Parsing;
 using MermaidRenderOptions = Mermaider.Models.RenderOptions;
 using Point = Avalonia.Point;
 
@@ -21,6 +19,22 @@ namespace LiveMarkdown.Avalonia;
 public class MermaidPresenter : Control
 {
     /// <summary>
+    /// Defines the <see cref="Document"/> property.
+    /// </summary>
+    public static readonly StyledProperty<MermaidDocument?> DocumentProperty =
+        AvaloniaProperty.Register<MermaidPresenter, MermaidDocument?>(nameof(Document));
+
+    /// <summary>
+    /// Gets or sets an externally parsed and positioned <see cref="MermaidDocument"/>.
+    /// When set, this document takes precedence over <see cref="Text"/> and skips synchronous parsing on the UI thread.
+    /// </summary>
+    public MermaidDocument? Document
+    {
+        get => GetValue(DocumentProperty);
+        set => SetValue(DocumentProperty, value);
+    }
+
+    /// <summary>
     /// Defines the <see cref="Text"/> property.
     /// </summary>
     public static readonly StyledProperty<string?> TextProperty =
@@ -33,6 +47,84 @@ public class MermaidPresenter : Control
     {
         get => GetValue(TextProperty);
         set => SetValue(TextProperty, value);
+    }
+
+    /// <summary>
+    /// Defines the <see cref="RenderErrorText"/> property.
+    /// </summary>
+    public static readonly StyledProperty<bool> RenderErrorTextProperty =
+        AvaloniaProperty.Register<MermaidPresenter, bool>(nameof(RenderErrorText), true);
+
+    /// <summary>
+    /// Gets or sets whether parse or layout error messages are drawn directly onto the diagram surface.
+    /// </summary>
+    public bool RenderErrorText
+    {
+        get => GetValue(RenderErrorTextProperty);
+        set => SetValue(RenderErrorTextProperty, value);
+    }
+
+    /// <summary>
+    /// Defines the <see cref="Error"/> property.
+    /// </summary>
+    public static readonly DirectProperty<MermaidPresenter, string?> ErrorProperty =
+        AvaloniaProperty.RegisterDirect<MermaidPresenter, string?>(nameof(Error), o => o.Error);
+
+    /// <summary>
+    /// Gets the current parse or layout error message, if any.
+    /// </summary>
+    public string? Error
+    {
+        get => _error;
+        private set
+        {
+            var oldHasError = HasError;
+            if (SetAndRaise(ErrorProperty, ref _error, value) && oldHasError != HasError)
+            {
+                RaisePropertyChanged(HasErrorProperty, oldHasError, HasError);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Defines the <see cref="HasError"/> property.
+    /// </summary>
+    public static readonly DirectProperty<MermaidPresenter, bool> HasErrorProperty =
+        AvaloniaProperty.RegisterDirect<MermaidPresenter, bool>(nameof(HasError), o => o.HasError);
+
+    /// <summary>
+    /// Gets whether the current diagram text failed to parse or lay out.
+    /// </summary>
+    public bool HasError => _error is not null;
+
+    /// <summary>
+    /// Defines the <see cref="HasDiagram"/> property.
+    /// </summary>
+    public static readonly DirectProperty<MermaidPresenter, bool> HasDiagramProperty =
+        AvaloniaProperty.RegisterDirect<MermaidPresenter, bool>(nameof(HasDiagram), o => o.HasDiagram);
+
+    /// <summary>
+    /// Gets whether a valid diagram is available for rendering.
+    /// </summary>
+    public bool HasDiagram
+    {
+        get => _hasDiagram;
+        private set => SetAndRaise(HasDiagramProperty, ref _hasDiagram, value);
+    }
+
+    /// <summary>
+    /// Defines the <see cref="DiagramTypeName"/> property.
+    /// </summary>
+    public static readonly DirectProperty<MermaidPresenter, string?> DiagramTypeNameProperty =
+        AvaloniaProperty.RegisterDirect<MermaidPresenter, string?>(nameof(DiagramTypeName), o => o.DiagramTypeName);
+
+    /// <summary>
+    /// Gets the detected Mermaid diagram type name when a valid diagram is parsed.
+    /// </summary>
+    public string? DiagramTypeName
+    {
+        get => _diagramTypeName;
+        private set => SetAndRaise(DiagramTypeNameProperty, ref _diagramTypeName, value);
     }
 
     /// <summary>
@@ -586,11 +678,18 @@ public class MermaidPresenter : Control
     private IPen? _stateEndPen;
 
     private MermaidRenderer? _activeRenderer;
+    private MermaidDocument? _parsedDocument;
     private MermaidDiagramState _state = MermaidDiagramState.Empty;
+    private bool _isDocumentDirty = true;
+    private bool _isMeasureDirty = true;
+    private string? _error;
+    private bool _hasDiagram;
+    private string? _diagramTypeName;
 
     static MermaidPresenter()
     {
         AffectsMeasure<MermaidPresenter>(
+            DocumentProperty,
             TextProperty,
             RenderOptionsProperty,
             FontFamilyProperty,
@@ -603,6 +702,7 @@ public class MermaidPresenter : Control
             KeyBadgeFontSizeProperty);
 
         AffectsRender<MermaidPresenter>(
+            DocumentProperty,
             BackgroundBrushProperty,
             GroupFillProperty,
             GroupHeaderFillProperty,
@@ -627,6 +727,7 @@ public class MermaidPresenter : Control
             DottedLineStrokeThicknessProperty,
             EdgeLabelStrokeProperty,
             EdgeLabelStrokeThicknessProperty,
+            RenderErrorTextProperty,
             FontFamilyProperty,
             FontSizeProperty,
             NodeLabelFontSizeProperty,
@@ -710,9 +811,31 @@ public class MermaidPresenter : Control
 
         switch (change.Property.Name)
         {
+            case nameof(Document):
+                _parsedDocument = Document;
+                _isDocumentDirty = Document is null;
+                _isMeasureDirty = true;
+                _state = MermaidDiagramState.Empty;
+                break;
             case nameof(Text):
             case nameof(RenderOptions):
-                _state = MermaidDiagramState.Empty;
+                if (Document is null)
+                {
+                    _parsedDocument = null;
+                    _isDocumentDirty = true;
+                    _isMeasureDirty = true;
+                    _state = MermaidDiagramState.Empty;
+                }
+                break;
+            case nameof(FontFamily):
+            case nameof(FontSize):
+            case nameof(NodeLabelFontSize):
+            case nameof(EdgeLabelFontSize):
+            case nameof(GroupHeaderFontSize):
+            case nameof(MemberFontSize):
+            case nameof(AnnotationFontSize):
+            case nameof(KeyBadgeFontSize):
+                _isMeasureDirty = true;
                 break;
             case nameof(Foreground):
                 _stateEndPen = null;
@@ -757,27 +880,73 @@ public class MermaidPresenter : Control
         }
     }
 
+    /// <summary>
+    /// Ensures the current <see cref="Document"/> or <see cref="Text"/> has been parsed and measured
+    /// into <see cref="Error"/>, <see cref="HasDiagram"/>, and <see cref="DiagramTypeName"/> state.
+    /// </summary>
+    public void EnsureState()
+    {
+        if (Document is { } externalDocument)
+        {
+            if (!ReferenceEquals(_parsedDocument, externalDocument))
+            {
+                _parsedDocument = externalDocument;
+                _isMeasureDirty = true;
+            }
+
+            _isDocumentDirty = false;
+        }
+        else if (_isDocumentDirty)
+        {
+            _parsedDocument = MermaidDocument.Parse(Text, RenderOptions);
+            _isDocumentDirty = false;
+            _isMeasureDirty = true;
+        }
+
+        if (!_isMeasureDirty)
+        {
+            return;
+        }
+
+        _state = BuildVisualState(_parsedDocument ?? MermaidDocument.Empty);
+        _isMeasureDirty = false;
+        Error = _state.Error?.Message;
+        HasDiagram = _state.Diagram is not null && _state.Error is null;
+        DiagramTypeName = _state.DiagramType?.ToString();
+    }
+
+    internal void InvalidateDiagramMeasure()
+    {
+        _isMeasureDirty = true;
+        InvalidateMeasure();
+    }
+
     /// <inheritdoc/>
     protected override Size MeasureOverride(Size availableSize)
     {
-        _state = BuildState(Text);
+        EnsureState();
         return _state.DesiredSize;
     }
 
     /// <inheritdoc/>
     public override void Render(DrawingContext dc)
     {
-        var state = _state;
-        if (state == MermaidDiagramState.Empty && Text is { Length: > 0 })
+        if (_isDocumentDirty ||
+            _isMeasureDirty ||
+            (_state == MermaidDiagramState.Empty && (Document is { Diagram: not null } || (Document is null && Text is { Length: > 0 }))))
         {
-            state = _state = BuildState(Text);
+            EnsureState();
         }
 
+        var state = _state;
         DrawBackground(dc);
 
         if (state.Error is { } error)
         {
-            DrawError(dc, error);
+            if (RenderErrorText)
+            {
+                DrawError(dc, error);
+            }
             return;
         }
 
@@ -922,150 +1091,65 @@ public class MermaidPresenter : Control
         }
     }
 
-    private MermaidDiagramState BuildState(string? text)
+    private MermaidDiagramState BuildVisualState(MermaidDocument document)
     {
-        if (string.IsNullOrWhiteSpace(text))
+        if (ReferenceEquals(document, MermaidDocument.Empty) || (document.Diagram is null && document.Error is null))
         {
             ClearActiveRendererPart();
             return MermaidDiagramState.Empty;
         }
 
-        MermaidInput? input = null;
+        if (document.Error is { } error)
+        {
+            ClearActiveRendererPart();
+            return MermaidDiagramState.Failed(error, MeasureError(error), document.Input);
+        }
+
         try
         {
-            input = MermaidInputPreprocessor.Process(text);
-            if (input.Lines.Length == 0)
-            {
-                ClearActiveRendererPart();
-                return MermaidDiagramState.Empty;
-            }
-
-            Size size;
-            var options = RenderOptions;
-            if (options?.Strict is { } strict)
-            {
-                var violations = new List<StrictStylingViolation>();
-                StrictStylingValidator.Validate(input.Lines, strict, violations);
-                if (violations.Count > 0)
-                {
-                    strict.OnStripped?.Invoke(violations);
-                }
-            }
-
-            var diagramType = DiagramDetector.Detect(input.CleanedText.AsSpan());
-            object diagram = diagramType switch
-            {
-                DiagramType.Sequence => LayoutSequence(input, out size),
-                DiagramType.Class => LayoutClass(input, options, out size),
-                DiagramType.Er => LayoutEr(input, options, out size),
-                DiagramType.Pie => LayoutPie(input, UseRendererPart<PieRenderer>(), out size),
-                DiagramType.Quadrant => LayoutQuadrant(input, UseRendererPart<QuadrantRenderer>(), out size),
-                DiagramType.Timeline => LayoutTimeline(input, UseRendererPart<TimelineRenderer>(), out size),
-                DiagramType.GitGraph => LayoutGitGraph(input, UseRendererPart<GitGraphRenderer>(), out size),
-                DiagramType.Radar => LayoutRadar(input, UseRendererPart<RadarRenderer>(), out size),
-                DiagramType.Treemap => LayoutTreemap(input, UseRendererPart<TreemapRenderer>(), out size),
-                DiagramType.Venn => LayoutVenn(input, UseRendererPart<VennRenderer>(), out size),
-                DiagramType.Flowchart => LayoutFlowchart(input, options, out size),
-                DiagramType.State => LayoutState(input, options, out size),
-                _ => throw new NotSupportedException($"Diagram type '{diagramType}' is not supported by the native Mermaid presenter yet.")
-            };
-
+            var diagramType = document.DiagramType!.Value;
             UseRendererPart(diagramType);
-            return MermaidDiagramState.Success(diagramType, diagram, size, input);
+
+            object diagram = document.Diagram!;
+            var size = document.BaseSize;
+
+            switch (diagramType)
+            {
+                case DiagramType.Er:
+                    var preparedEr = UseRendererPart<ErRenderer>().PrepareDiagram(this, (PositionedErDiagram)diagram);
+                    diagram = preparedEr;
+                    size = new Size(preparedEr.Width, preparedEr.Height);
+                    break;
+                case DiagramType.Pie:
+                    size = UseRendererPart<PieRenderer>().MeasureDiagram((PieChart)diagram);
+                    break;
+                case DiagramType.Quadrant:
+                    size = UseRendererPart<QuadrantRenderer>().MeasureDiagram((QuadrantChart)diagram);
+                    break;
+                case DiagramType.Timeline:
+                    size = UseRendererPart<TimelineRenderer>().MeasureDiagram((TimelineDiagram)diagram);
+                    break;
+                case DiagramType.GitGraph:
+                    size = UseRendererPart<GitGraphRenderer>().MeasureDiagram((GitGraph)diagram);
+                    break;
+                case DiagramType.Radar:
+                    size = UseRendererPart<RadarRenderer>().MeasureDiagram((RadarChart)diagram);
+                    break;
+                case DiagramType.Treemap:
+                    size = UseRendererPart<TreemapRenderer>().MeasureDiagram((TreemapDiagram)diagram);
+                    break;
+                case DiagramType.Venn:
+                    size = UseRendererPart<VennRenderer>().MeasureDiagram((VennDiagram)diagram);
+                    break;
+            }
+
+            return MermaidDiagramState.Success(diagramType, diagram, size, document.Input!);
         }
         catch (Exception ex)
         {
             ClearActiveRendererPart();
-            return MermaidDiagramState.Failed(ex, MeasureError(ex), input);
+            return MermaidDiagramState.Failed(ex, MeasureError(ex), document.Input);
         }
-    }
-
-    private static PieChart LayoutPie(MermaidInput input, PieRenderer renderer, out Size size)
-    {
-        var diagram = PieParser.Parse(input.Lines);
-        size = renderer.MeasureDiagram(diagram);
-        return diagram;
-    }
-
-    private static QuadrantChart LayoutQuadrant(MermaidInput input, QuadrantRenderer renderer, out Size size)
-    {
-        var diagram = QuadrantParser.Parse(input.Lines);
-        size = renderer.MeasureDiagram(diagram);
-        return diagram;
-    }
-
-    private static TimelineDiagram LayoutTimeline(MermaidInput input, TimelineRenderer renderer, out Size size)
-    {
-        var diagram = TimelineParser.Parse(input.Lines);
-        size = renderer.MeasureDiagram(diagram);
-        return diagram;
-    }
-
-    private static GitGraph LayoutGitGraph(MermaidInput input, GitGraphRenderer renderer, out Size size)
-    {
-        var diagram = GitGraphParser.Parse(input.Lines);
-        size = renderer.MeasureDiagram(diagram);
-        return diagram;
-    }
-
-    private static RadarChart LayoutRadar(MermaidInput input, RadarRenderer renderer, out Size size)
-    {
-        var diagram = RadarParser.Parse(input.Lines);
-        size = renderer.MeasureDiagram(diagram);
-        return diagram;
-    }
-
-    private static TreemapDiagram LayoutTreemap(MermaidInput input, TreemapRenderer renderer, out Size size)
-    {
-        var diagram = TreemapParser.Parse(input.PreserveIndentLines);
-        size = renderer.MeasureDiagram(diagram);
-        return diagram;
-    }
-
-    private static VennDiagram LayoutVenn(MermaidInput input, VennRenderer renderer, out Size size)
-    {
-        var diagram = VennParser.Parse(input.Lines);
-        size = renderer.MeasureDiagram(diagram);
-        return diagram;
-    }
-
-    private static PositionedSequenceDiagram LayoutSequence(MermaidInput input, out Size size)
-    {
-        var diagram = SequenceLayout.Layout(SequenceParser.Parse(input.Lines));
-        size = new Size(diagram.Width, diagram.Height);
-        return diagram;
-    }
-
-    private static PositionedClassDiagram LayoutClass(MermaidInput input, MermaidRenderOptions? options, out Size size)
-    {
-        var provider = options?.LayoutProvider ?? Mermaider.MermaidRenderer.LayoutProvider;
-        var diagram = provider.LayoutClass(ClassParser.Parse(input.Lines));
-        size = new Size(diagram.Width, diagram.Height);
-        return diagram;
-    }
-
-    private PositionedErDiagram LayoutEr(MermaidInput input, MermaidRenderOptions? options, out Size size)
-    {
-        var provider = options?.LayoutProvider ?? Mermaider.MermaidRenderer.LayoutProvider;
-        var diagram = UseRendererPart<ErRenderer>().PrepareDiagram(this, provider.LayoutEr(ErParser.Parse(input.Lines)));
-        size = new Size(diagram.Width, diagram.Height);
-        return diagram;
-    }
-
-    private static PreparedPositionedGraph LayoutFlowchart(MermaidInput input, MermaidRenderOptions? options, out Size size)
-    {
-        var provider = options?.LayoutProvider ?? Mermaider.MermaidRenderer.LayoutProvider;
-        var diagram = provider.LayoutFlowchart(FlowchartParser.Parse(input.Lines), options, options?.Strict);
-        size = new Size(diagram.Width - diagram.MinX, diagram.Height);
-        return PreparedPositionedGraph.Prepare(diagram);
-    }
-
-    private static PreparedPositionedGraph LayoutState(MermaidInput input, MermaidRenderOptions? options, out Size size)
-    {
-        var provider = options?.LayoutProvider ?? Mermaider.MermaidRenderer.LayoutProvider;
-        var diagram = provider.LayoutFlowchart(StateParser.Parse(input.Lines), options, options?.Strict);
-        size = new Size(diagram.Width - diagram.MinX, diagram.Height);
-        return PreparedPositionedGraph.Prepare(diagram);
     }
 
     private void DrawBackground(DrawingContext dc)

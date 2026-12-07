@@ -1,4 +1,4 @@
-﻿using System.Runtime.CompilerServices;
+using System.Runtime.CompilerServices;
 using Avalonia.Controls;
 using Markdig.Syntax;
 
@@ -13,6 +13,15 @@ public abstract class BlockNode : MarkdownNode
     /// Gets the Avalonia control rendered by this block node.
     /// </summary>
     public abstract Control Control { get; }
+
+    /// <inheritdoc />
+    public override IEnumerable<MarkdownTextBlock> EnumerateTextBlocks()
+    {
+        if (Control is MarkdownTextBlock textBlock)
+        {
+            yield return textBlock;
+        }
+    }
 
     /// <summary>
     /// Determines whether a registered factory handles the block more specifically than a fallback type.

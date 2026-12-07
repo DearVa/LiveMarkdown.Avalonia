@@ -1,0 +1,406 @@
+<ResourceDictionary
+  xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  xmlns:md="clr-namespace:LiveMarkdown.Avalonia">
+  <ControlTheme x:Key="{x:Type md:MarkdownContentControl}" TargetType="md:MarkdownContentControl">
+    <Setter Property="Template">
+      <ControlTemplate TargetType="md:MarkdownContentControl">
+        <ContentPresenter
+          x:Name="PART_ContentPresenter"
+          Background="{TemplateBinding Background}"
+          BackgroundSizing="{TemplateBinding BackgroundSizing}"
+          BorderBrush="{TemplateBinding BorderBrush}"
+          BorderThickness="{TemplateBinding BorderThickness}"
+          CornerRadius="{TemplateBinding CornerRadius}"
+          Padding="{TemplateBinding Padding}"
+          Content="{TemplateBinding Content}"
+          ContentTemplate="{TemplateBinding ContentTemplate}"
+          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
+      </ControlTemplate>
+    </Setter>
+  </ControlTheme>
+
+  <ControlTheme x:Key="{x:Type md:MarkdownRenderer}" TargetType="md:MarkdownRenderer"
+    BasedOn="{StaticResource {x:Type md:MarkdownContentControl}}">
+    <Setter Property="FontFamily" Value="Arial, 'Segoe UI', sans-serif"/>
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeM}"/>
+    <Setter Property="Focusable" Value="True"/>
+    <Setter Property="md:MarkdownTextBlock.IsSelectionScope" Value="True"/>
+  </ControlTheme>
+
+  <ControlTheme x:Key="{x:Type md:MarkdownQuote}" TargetType="md:MarkdownQuote"
+    BasedOn="{StaticResource {x:Type md:MarkdownContentControl}}">
+    <Setter Property="Background" Value="{DynamicResource SecondaryCardBackgroundColor}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource QuoteBorderColor}"/>
+    <Setter Property="BorderThickness" Value="4,0,0,0"/>
+    <Setter Property="CornerRadius" Value="4"/>
+    <Setter Property="Margin" Value="0,8"/>
+    <Setter Property="Padding" Value="8,6"/>
+  </ControlTheme>
+
+  <ControlTheme x:Key="{x:Type md:MarkdownHeading}" TargetType="md:MarkdownHeading"
+    BasedOn="{StaticResource {x:Type md:MarkdownContentControl}}">
+    <Style Selector="^[Level=1]">
+      <Setter Property="Margin" Value="0,6"/>
+      <Setter Property="FontSize" Value="{DynamicResource FontSize3Xl}"/>
+      <Setter Property="FontWeight" Value="Bold"/>
+    </Style>
+
+    <Style Selector="^[Level=2]">
+      <Setter Property="Margin" Value="0,4"/>
+      <Setter Property="FontSize" Value="{DynamicResource FontSize2Xl}"/>
+      <Setter Property="FontWeight" Value="Bold"/>
+    </Style>
+
+    <Style Selector="^[Level=3]">
+      <Setter Property="Margin" Value="0,2"/>
+      <Setter Property="FontSize" Value="{DynamicResource FontSizeXl}"/>
+      <Setter Property="FontWeight" Value="Bold"/>
+    </Style>
+
+    <Style Selector="^[Level=4]">
+      <Setter Property="Margin" Value="0,2"/>
+      <Setter Property="FontSize" Value="{DynamicResource FontSizeL}"/>
+      <Setter Property="FontWeight" Value="Bold"/>
+    </Style>
+
+    <Style Selector="^[Level=5]">
+      <Setter Property="FontSize" Value="{DynamicResource FontSizeL}"/>
+    </Style>
+
+    <Style Selector="^[Level=6]">
+      <Setter Property="FontSize" Value="{DynamicResource FontSizeL}"/>
+    </Style>
+  </ControlTheme>
+
+  <ControlTheme x:Key="{x:Type md:MarkdownTable}" TargetType="md:MarkdownTable"
+    BasedOn="{StaticResource {x:Type md:MarkdownContentControl}}">
+    <Setter Property="HorizontalAlignment" Value="Left"/>
+    <Setter Property="Background" Value="{DynamicResource CardBackgroundColor}"/>
+    <Setter Property="CornerRadius" Value="4"/>
+    <Setter Property="Margin" Value="0,8"/>
+    <Setter Property="Padding" Value="8,6"/>
+
+    <Setter Property="Template">
+      <ControlTemplate TargetType="md:MarkdownTable">
+        <ScrollViewer
+          x:Name="PART_ScrollViewer"
+          HorizontalScrollBarVisibility="{TemplateBinding EffectiveHorizontalScrollBarVisibility}"
+          VerticalScrollBarVisibility="{TemplateBinding VerticalScrollBarVisibility}">
+          <ContentPresenter
+            x:Name="PART_ContentPresenter"
+            Background="{TemplateBinding Background}"
+            BackgroundSizing="{TemplateBinding BackgroundSizing}"
+            BorderBrush="{TemplateBinding BorderBrush}"
+            BorderThickness="{TemplateBinding BorderThickness}"
+            CornerRadius="{TemplateBinding CornerRadius}"
+            Padding="{TemplateBinding Padding}"
+            Content="{TemplateBinding Content}"
+            ContentTemplate="{TemplateBinding ContentTemplate}"
+            HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+            VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
+        </ScrollViewer>
+      </ControlTemplate>
+    </Setter>
+  </ControlTheme>
+
+  <ControlTheme x:Key="{x:Type md:MarkdownTableCell}" TargetType="md:MarkdownTableCell"
+    BasedOn="{StaticResource {x:Type md:MarkdownContentControl}}">
+    <Setter Property="Padding" Value="0,3,10,3"/>
+    <Setter Property="BorderThickness" Value="0,0,0,1"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderColor}"/>
+    <Setter Property="VerticalContentAlignment" Value="Bottom"/>
+    <Setter Property="Template">
+      <ControlTemplate TargetType="md:MarkdownTableCell">
+        <Border
+          Background="{TemplateBinding Background}"
+          BackgroundSizing="{TemplateBinding BackgroundSizing}"
+          BorderBrush="{TemplateBinding BorderBrush}"
+          BorderThickness="{TemplateBinding BorderThickness}"
+          CornerRadius="{TemplateBinding CornerRadius}"
+          Padding="{TemplateBinding Padding}">
+          <Grid ColumnDefinitions="Auto,*">
+            <TextBlock
+              x:Name="PART_HeaderLabel" Grid.Column="0"
+              Margin="0,0,12,0" IsVisible="False"
+              IsHitTestVisible="False" Focusable="False"
+              Text="{TemplateBinding HeaderText}"/>
+            <ContentPresenter
+              x:Name="PART_ContentPresenter" Grid.Column="1"
+              Content="{TemplateBinding Content}"
+              ContentTemplate="{TemplateBinding ContentTemplate}"
+              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+              VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
+          </Grid>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+
+    <Style Selector="^[IsHeader=True]">
+      <Setter Property="BorderThickness" Value="0,0,0,2"/>
+      <Setter Property="FontWeight" Value="Bold"/>
+    </Style>
+
+    <Style Selector="^:stacked">
+      <Setter Property="Padding" Value="0,3"/>
+      <Setter Property="BorderThickness" Value="0"/>
+
+      <Style Selector="^ /template/ TextBlock#PART_HeaderLabel">
+        <Setter Property="IsVisible" Value="True"/>
+      </Style>
+
+      <Style Selector="^[IsHeader=True]">
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="IsHitTestVisible" Value="False"/>
+        <Style Selector="^ /template/ TextBlock#PART_HeaderLabel">
+          <Setter Property="IsVisible" Value="False"/>
+        </Style>
+        <Style Selector="^ /template/ ContentPresenter#PART_ContentPresenter">
+          <Setter Property="IsVisible" Value="False"/>
+        </Style>
+      </Style>
+    </Style>
+  </ControlTheme>
+
+  <ControlTheme x:Key="{x:Type md:MarkdownList}" TargetType="md:MarkdownList"
+    BasedOn="{StaticResource {x:Type md:MarkdownContentControl}}"/>
+
+  <ControlTheme x:Key="{x:Type md:MarkdownListItem}" TargetType="md:MarkdownListItem"
+    BasedOn="{StaticResource {x:Type md:MarkdownContentControl}}"/>
+
+  <ControlTheme x:Key="{x:Type md:MarkdownAlert}" TargetType="md:MarkdownAlert"
+    BasedOn="{StaticResource {x:Type md:MarkdownContentControl}}">
+    <Setter Property="Background" Value="{DynamicResource SecondaryCardBackgroundColor}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderColor}"/>
+    <Setter Property="BorderThickness" Value="3,0,0,0"/>
+    <Setter Property="CornerRadius" Value="4"/>
+    <Setter Property="Margin" Value="0,6"/>
+    <Setter Property="Padding" Value="12,8"/>
+
+    <Style Selector="^:note">
+      <Setter Property="BorderBrush" Value="#2563EB"/>
+    </Style>
+    <Style Selector="^:tip">
+      <Setter Property="BorderBrush" Value="#059669"/>
+    </Style>
+    <Style Selector="^:important">
+      <Setter Property="BorderBrush" Value="#7C3AED"/>
+    </Style>
+    <Style Selector="^:warning">
+      <Setter Property="BorderBrush" Value="#D97706"/>
+    </Style>
+    <Style Selector="^:caution">
+      <Setter Property="BorderBrush" Value="#DC2626"/>
+    </Style>
+  </ControlTheme>
+
+  <ControlTheme x:Key="{x:Type md:MarkdownThematicBreak}" TargetType="md:MarkdownThematicBreak"
+    BasedOn="{StaticResource {x:Type md:MarkdownContentControl}}">
+    <Setter Property="Margin" Value="0,2"/>
+    <Setter Property="Height" Value="1"/>
+    <Setter Property="Background" Value="{DynamicResource BorderColor}"/>
+  </ControlTheme>
+
+  <ControlTheme x:Key="{x:Type md:MarkdownImage}" TargetType="md:MarkdownImage"
+    BasedOn="{StaticResource {x:Type md:MarkdownContentControl}}"/>
+
+  <ControlTheme x:Key="{x:Type md:MarkdownListMarker}" TargetType="md:MarkdownListMarker"
+    BasedOn="{StaticResource {x:Type md:MarkdownContentControl}}">
+    <Setter Property="FontFamily" Value="Arial, 'Segoe UI', sans-serif"/>
+    <Setter Property="HorizontalContentAlignment" Value="Right"/>
+    <Setter Property="Margin" Value="4,0"/>
+    <Setter Property="VerticalAlignment" Value="Top"/>
+
+    <Setter Property="Template">
+      <ControlTemplate TargetType="md:MarkdownListMarker">
+        <Border
+          Background="{TemplateBinding Background}"
+          BackgroundSizing="{TemplateBinding BackgroundSizing}"
+          BorderBrush="{TemplateBinding BorderBrush}"
+          BorderThickness="{TemplateBinding BorderThickness}"
+          CornerRadius="{TemplateBinding CornerRadius}"
+          Padding="{TemplateBinding Padding}">
+          <TextBlock
+            x:Name="PART_Marker"
+            HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+            VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+
+    <Style Selector="^ /template/ TextBlock#PART_Marker">
+      <Setter Property="Text" Value="•"/>
+    </Style>
+
+    <Style Selector="^[Level=1] /template/ TextBlock#PART_Marker">
+      <Setter Property="Text" Value="◦"/>
+    </Style>
+
+    <Style Selector="^[Level=2] /template/ TextBlock#PART_Marker">
+      <Setter Property="Text" Value="▪"/>
+    </Style>
+
+    <Style Selector="^[Level=3] /template/ TextBlock#PART_Marker">
+      <Setter Property="Text" Value="▫"/>
+    </Style>
+
+    <Style Selector="^[IsOrdered=True] /template/ TextBlock#PART_Marker">
+      <Setter Property="Text" Value="{Binding Number, RelativeSource={RelativeSource TemplatedParent}, StringFormat='{}{0}.'}"/>
+    </Style>
+
+    <Style Selector="^[IsTaskItem=True] /template/ TextBlock#PART_Marker">
+      <Setter Property="IsVisible" Value="False"/>
+    </Style>
+  </ControlTheme>
+
+  <ControlTheme x:Key="{x:Type md:CodeBlock}" TargetType="md:CodeBlock"
+    BasedOn="{StaticResource {x:Type md:MarkdownContentControl}}">
+    <Setter Property="FontSize" Value="{DynamicResource FontSizeM}"/>
+    <Setter Property="FontFamily" Value="Consolas, 'Courier New', monospace"/>
+    <Setter Property="Background" Value="{DynamicResource SecondaryCardBackgroundColor}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderColor}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="4"/>
+    <Setter Property="Padding" Value="4"/>
+    <Setter Property="HeaderBackground" Value="{DynamicResource BorderColor}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="md:CodeBlock">
+          <Border
+            Background="{TemplateBinding Background}"
+            BorderBrush="{TemplateBinding BorderBrush}"
+            BorderThickness="{TemplateBinding BorderThickness}"
+            CornerRadius="{TemplateBinding CornerRadius}"
+            ClipToBounds="True">
+            <StackPanel Orientation="Vertical" Spacing="0">
+              <Border
+                Background="{TemplateBinding HeaderBackground}"
+                CornerRadius="3,3,0,0">
+                <DockPanel
+                  Margin="4,2" LastChildFill="True">
+                  <TextBlock
+                    x:Name="PART_LanguageTextBlock" DockPanel.Dock="Left"
+                    VerticalAlignment="Center"
+                    Text="{TemplateBinding Language}"/>
+
+                  <StackPanel
+                    DockPanel.Dock="Right" HorizontalAlignment="Right"
+                    Orientation="Horizontal">
+                    <ToggleButton
+                      x:Name="PART_ToggleTextWrapButton"
+                      Width="{DynamicResource FontSize2Xl}"
+                      Height="{DynamicResource FontSize2Xl}"
+                      Padding="0" CornerRadius="3"
+                      Focusable="False"
+                      IsChecked="{TemplateBinding IsCodeWrapped, Mode=TwoWay}">
+                      <Viewbox
+                        Width="{DynamicResource FontSizeL}"
+                        Height="{DynamicResource FontSizeL}">
+                        <Path
+                          Width="24" Height="24"
+                          Stroke="{TemplateBinding Foreground}"
+                          StrokeThickness="2">
+                          <Path.Data>
+                            <GeometryGroup>
+                              <StreamGeometry>F1 M24,24z M0,0z M16,16L14,18 16,20</StreamGeometry>
+                              <StreamGeometry>F1 M24,24z M0,0z M3,12L18,12A3,3,0,1,1,18,18L14,18</StreamGeometry>
+                              <StreamGeometry>F1 M24,24z M0,0z M3,18L10,18</StreamGeometry>
+                              <StreamGeometry>F1 M24,24z M0,0z M3,6L21,6</StreamGeometry>
+                            </GeometryGroup>
+                          </Path.Data>
+                        </Path>
+                      </Viewbox>
+                    </ToggleButton>
+                    <Button
+                      x:Name="PART_CopyButton"
+                      Width="{DynamicResource FontSize2Xl}"
+                      Height="{DynamicResource FontSize2Xl}"
+                      Padding="0" CornerRadius="3"
+                      Focusable="False">
+                      <Viewbox
+                        Width="{DynamicResource FontSizeL}"
+                        Height="{DynamicResource FontSizeL}">
+                        <Path
+                          Width="24" Height="24"
+                          Stroke="{TemplateBinding Foreground}"
+                          StrokeThickness="2">
+                          <Path.Data>
+                            <GeometryGroup>
+                              <RectangleGeometry
+                                RadiusX="2" RadiusY="2"
+                                Rect="8,8,14,14"/>
+                              <StreamGeometry>F1 M24,24z M0,0z M4,16C2.9,16,2,15.1,2,14L2,4C2,2.9,2.9,2,4,2L14,2C15.1,2,16,2.9,16,4</StreamGeometry>
+                            </GeometryGroup>
+                          </Path.Data>
+                        </Path>
+                      </Viewbox>
+                    </Button>
+                  </StackPanel>
+                </DockPanel>
+              </Border>
+
+              <Border Padding="{TemplateBinding Padding}">
+                <ScrollViewer
+                  x:Name="PART_ScrollViewer"
+                  HorizontalScrollBarVisibility="{TemplateBinding HorizontalScrollBarVisibility}"
+                  VerticalScrollBarVisibility="Auto">
+                  <ContentPresenter
+                    x:Name="PART_ContentPresenter"
+                    Content="{TemplateBinding Content}"
+                    ContentTemplate="{TemplateBinding ContentTemplate}"
+                    HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                    VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                </ScrollViewer>
+              </Border>
+            </StackPanel>
+          </Border>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+
+    <Style Selector="^ /template/ ToggleButton#PART_ToggleTextWrapButton">
+      <Setter Property="ToolTip.Tip" Value="Toggle wrap"/>
+    </Style>
+  </ControlTheme>
+
+  <ControlTheme x:Key="MarkdownTaskListTheme" TargetType="CheckBox">
+    <Setter Property="MinHeight" Value="0"/>
+    <Setter Property="IsHitTestVisible" Value="False"/>
+    <Setter Property="CornerRadius" Value="3"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderColor}"/>
+    <Setter Property="Template">
+      <ControlTemplate TargetType="CheckBox">
+        <Viewbox
+          Width="{DynamicResource FontSizeM}"
+          Height="{DynamicResource FontSizeM}">
+          <Border
+            x:Name="Border"
+            Width="{DynamicResource FontSizeM}"
+            Height="{DynamicResource FontSizeM}"
+            BorderBrush="{TemplateBinding BorderBrush}"
+            BorderThickness="1"
+            CornerRadius="{TemplateBinding CornerRadius}">
+            <Path
+              x:Name="CheckMark" Width="8"
+              Height="7" HorizontalAlignment="Center"
+              VerticalAlignment="Center" Data="M1145.6 430S1147 431.3 1147 431.3 1141.5 438 1141.5 438 1138 434.6 1138 434.6s1.2-1.5 1.2-1.5 2.2 2 2.2 2S1145.6 430 1145.6 430Z"
+              Fill="{DynamicResource ForegroundColor}"
+              FlowDirection="LeftToRight" Stretch="Uniform"/>
+          </Border>
+        </Viewbox>
+      </ControlTemplate>
+    </Setter>
+
+    <Style Selector="^ /template/ Path#CheckMark">
+      <Setter Property="IsVisible" Value="False"/>
+    </Style>
+
+    <Style Selector="^:checked /template/ Border#Border">
+      <Setter Property="Background" Value="DodgerBlue"/>
+    </Style>
+
+    <Style Selector="^:checked /template/ Path#CheckMark">
+      <Setter Property="IsVisible" Value="True"/>
+    </Style>
+  </ControlTheme>
+</ResourceDictionary>

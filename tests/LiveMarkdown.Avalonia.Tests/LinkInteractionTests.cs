@@ -1,4 +1,4 @@
-﻿using System.Windows.Input;
+using System.Windows.Input;
 using Avalonia;
 using Avalonia.Collections;
 using Avalonia.Controls;
@@ -325,7 +325,15 @@ public class LinkInteractionTests
 
     private sealed class TestRenderer : MarkdownRenderer
     {
-        public TestRenderer(MarkdownTextBlock block) => ((Panel)VisualChildren[0]).Children.Add(block);
+        private readonly MarkdownTextBlock[] declaredBlocks;
+
+        public TestRenderer(MarkdownTextBlock block)
+        {
+            declaredBlocks = [block];
+            ((Panel)Content!).Children.Add(block);
+        }
+
+        public override IEnumerable<MarkdownTextBlock> EnumerateTextBlocks() => declaredBlocks;
 
         protected override Type StyleKeyOverride => typeof(MarkdownRenderer);
     }

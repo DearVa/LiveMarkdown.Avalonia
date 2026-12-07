@@ -1,4 +1,4 @@
-﻿using Avalonia.Controls;
+using Avalonia.Controls;
 using Markdig;
 using Markdig.Extensions.Mathematics;
 using NUnit.Framework;
@@ -16,9 +16,9 @@ public class MathRenderingTests
         {
             // The shared headless backend has no CJK fonts.
             var node = new MathBlockNode();
-            var presenter = (Panel)node.Control;
-            var formula = presenter.Children.OfType<FormulaControl>().Single();
-            var text = presenter.Children.OfType<MarkdownTextBlock>().Single();
+            var presenter = (MathPresenter)node.Control;
+            var formula = presenter.Formula;
+            var text = presenter.Fallback;
             var pipeline = new MarkdownPipelineBuilder().UseExtendedMathematics().Build();
 
             void Update(string source)

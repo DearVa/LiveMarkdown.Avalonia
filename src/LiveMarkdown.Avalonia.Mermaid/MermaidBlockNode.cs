@@ -1,56 +1,38 @@
-﻿using Avalonia.Controls;
+using Avalonia.Controls;
 
 namespace LiveMarkdown.Avalonia;
 
+/// <summary>
+/// Synchronizes a Mermaid code fence with its templated presentation control.
+/// </summary>
 public class MermaidBlockNode : BlockNode<MermaidCodeBlock>
 {
-    public override Control Control { get; }
-
-    private readonly MarkdownTextBlock _textBlock;
-    private readonly MermaidPresenter _presenter;
-
-    public MermaidBlockNode()
+    private readonly MarkdownMermaid _control = new()
     {
-        Control = new Panel
+        Classes = { "MermaidBlock" }
+    };
+
+    /// <inheritdoc />
+    public override Control Control => _control;
+
+    /// <inheritdoc />
+    public override IEnumerable<MarkdownTextBlock> EnumerateTextBlocks()
+    {
+        if (_control.IsFallbackVisible)
         {
-            Classes = { "MermaidBlock" },
-            Children =
-            {
-                (_textBlock = new MarkdownTextBlock
-                {
-                    Classes = { "MermaidBlock" }
-                }),
-                new PanAndZoom
-                {
-                    Classes = { "MermaidBlock" },
-                    Content = _presenter = new MermaidPresenter
-                    {
-                        Classes = { "MermaidBlock" }
-                    }
-                }
-            }
-        };
+            yield return _control.Fallback;
+        }
     }
 
+    /// <inheritdoc />
     protected override bool UpdateCore(
         DocumentNode documentNode,
         MermaidCodeBlock mermaid,
         in ObservableStringBuilderChangedEventArgs change,
         CancellationToken cancellationToken)
     {
-        if (mermaid.IsOpen)
-        {
-            _presenter.IsVisible = false;
-            _textBlock.Text = mermaid.Lines.ToString();
-            _textBlock.IsVisible = true;
-        }
-        else
-        {
-            _textBlock.IsVisible = false;
-            _presenter.Text = mermaid.Lines.ToString();
-            _presenter.IsVisible = true;
-        }
-
+        _control.Fallback.SourceSpan = mermaid.Span;
+        _control.Update(mermaid.Lines.ToString(), mermaid.IsOpen, documentNode.Owner);
         return true;
     }
 }

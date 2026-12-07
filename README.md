@@ -704,6 +704,154 @@ Avalonia Styling Docs:
 - [Avalonia Styles](https://docs.avaloniaui.net/docs/styling)
 - [Style selector syntax](https://docs.avaloniaui.net/docs/reference/styles/style-selector-syntax)
 
+### Style a block without replacing its node
+
+Block presentation is exposed through semantic controls. For example, change a table's frame and scrolling
+policy directly; the node continues to own its cells and incremental updates:
+
+```xml
+<Style Selector="md|MarkdownTable">
+  <Setter Property="Background" Value="#20252D"/>
+  <Setter Property="BorderBrush" Value="#506070"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="CornerRadius" Value="8"/>
+  <Setter Property="Padding" Value="12"/>
+  <Setter Property="HorizontalScrollBarVisibility" Value="Auto"/>
+</Style>
+```
+
+Use `MarkdownTableCell` for cells, `MarkdownQuote` for quotes, `MarkdownHeading` for headings,
+`MarkdownList` / `MarkdownListItem` / `MarkdownListMarker` for lists, `MarkdownAlert` for alerts,
+`MarkdownThematicBreak` for separators, and `MarkdownImage` for images. `MathPresenter` lives in the Math
+assembly; `MarkdownMermaid` lives in the Mermaid assembly. `MarkdownRenderer` itself also supports a template.
+
+The shared content template forwards `Background`, `BorderBrush`, `BorderThickness`, `CornerRadius`, `Padding`,
+`ContentTemplate`, and content alignment. Document text follows its nearest templated owner's typography.
+`CodeBlock` additionally exposes `HeaderBackground`; its frame, body padding, and text typography follow its
+public properties.
+
+### Replace a template, including at runtime
+
+Keep the node-owned `Content` and present it with `PART_ContentPresenter`. This table template deliberately
+removes the scroll viewer and adds a different frame:
+
+```xml
+<Style Selector="md|MarkdownTable">
+  <Setter Property="Template">
+    <ControlTemplate TargetType="md:MarkdownTable">
+      <Border
+        Background="{TemplateBinding Background}"
+        BorderBrush="{TemplateBinding BorderBrush}"
+        BorderThickness="{TemplateBinding BorderThickness}"
+        CornerRadius="{TemplateBinding CornerRadius}"
+        Padding="{TemplateBinding Padding}">
+        <ContentPresenter
+          x:Name="PART_ContentPresenter"
+          Content="{TemplateBinding Content}"
+          ContentTemplate="{TemplateBinding ContentTemplate}"
+          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
+      </Border>
+    </ControlTemplate>
+  </Setter>
+</Style>
+```
+
+Assign another `Template`, change the style, or clear a local template to return to the styled/default one.
+The content and child nodes survive that replacement: streaming updates still target the same collections,
+and text selection remains on the retained text controls. A template that omits content hides it; updates continue,
+and presenting `Content` again shows the latest document. Set templates on the UI thread.
+
+Template realization and reuse follow Avalonia's native `ContentControl` lifecycle.
+`Template = null` removes presentation rather than disposing the content. CodeBlock handles its named
+copy button through the bubbling event route, so reused templates need no new button subscription.
+
+Template-specific state is available without inspecting borders or panels:
+
+- `MarkdownHeading.Level` and `MarkdownAlert.Kind` describe the source block.
+- `MarkdownTableCell.IsHeader`, `IsLastRow`, and `IsLastColumn` describe the cell; column alignment is carried by
+  `HorizontalContentAlignment`. The existing `Header`, `LastRow`, and `LastColumn` classes remain available.
+- `MarkdownListMarker.IsOrdered`, `Number`, and `Level` let a template replace marker text with an icon or badge.
+- `MarkdownImage.Content` is the persistent `Image`. `Source` selects its URI; `Image` exposes the existing
+  `AsyncImageLoader` cache/handler/decoder configuration. `Link.Image` still returns that image, while
+  `Link.ImageContent` exposes the complete presentation.
+- `MathPresenter.Content` is the current formula or source fallback. `Source`, `Mode`, `IsOpen`, `Error`, `HasError`,
+  and `IsRendered` (`:ready`) are bindable; `Formula` and `Fallback` expose the retained rendering surfaces, and
+  `CopyingToClipboard` lets templates or renderers intercept copy actions.
+- `MarkdownMermaid.Content` is the source fallback, and `Diagram` is its retained `MermaidPresenter`. Use `IsOpen`,
+  `IsLoading` (`:loading`), and `IsRendered` to switch presentations, handle `BuildRequested` (or assign a
+  `MermaidDocument` built off-thread via `MermaidDocument.Parse`) for background parsing and layout, and handle
+  `CopyingToClipboard` for custom copy actions. Its default template adds `PanAndZoom`, which custom templates may omit.
+- `CodeBlock.Content` is its persistent `CodeTextBlock`, available before any template is applied. Present it
+  through `PART_ContentPresenter`; scroll, language, wrap, and copy parts are optional. Handle `SyntaxHighlightRequested`
+  (or use `SyntaxHighlighting.WarmUp`, `Highlight`, and `ApplyHighlightedCode`) to run grammar and theme preparation
+  off the UI thread.
+
+Default control themes live in `Themes/Controls.axaml` in the core and Mermaid assemblies and are merged by
+those assemblies' existing `Styles.axaml` includes. Templates are resolved through Avalonia resources, not
+loaded by control constructors. No additional Math style include is required: `MathPresenter` provides its own default
+template and uses its own `MathPresenter` style key, so `md|MathPresenter` selectors and `ControlTheme` resources
+target it directly.
+
+To change a complete appearance rather than one property, define a named `ControlTheme` in your resources:
+
+```xml
+<ControlTheme x:Key="CompactTable"
+              TargetType="md:MarkdownTable"
+              BasedOn="{StaticResource {x:Type md:MarkdownTable}}">
+  <Setter Property="Padding" Value="4"/>
+  <Setter Property="CornerRadius" Value="0"/>
+</ControlTheme>
+```
+
+Apply it using a style setter for `Theme`, or assign a different theme at runtime. A theme without `BasedOn`
+provides a complete replacement; include its own `Template`. Local `Template` values still take precedence,
+so clear them when switching to a theme-owned template. Derived controls can reuse their base control's
+`StyleKeyOverride`, or provide a theme keyed by their own type.
+
+The node-owned `StackPanel`, `MarkdownTableGrid`, and `MarkdownListGrid` remain content layout primitives, not
+parts of the replaceable frame. Their spacing remains styleable. Do not replace node-owned `Content` or manually
+edit its child collections merely to change decoration; use the surrounding template instead. Text runs, links,
+and inline code keep their text-layout implementations so wrapping, selection, and search continue to work.
+
+### Search content before it is displayed
+
+`MarkdownRenderer.EnumerateTextBlocks()` returns node-owned text controls in document order without applying
+styles, creating template parts, or running layout. `ApplyTextSearch` uses that content and retains its matcher
+across document updates. A template that omits content does not remove that content from search; navigation
+and pointer hit testing still require a realized layout.
+
+For custom nodes, override `MarkdownNode.EnumerateTextBlocks()` and return the persistent text you own:
+
+```csharp
+public override IEnumerable<MarkdownTextBlock> EnumerateTextBlocks()
+{
+    yield return textBlock;
+}
+```
+
+Composite nodes compose their children's declarations in document order. Explicitly include nested inline
+text that represents document content once, exclude decorative text in both templates and embedded controls,
+and return only the active textual representation for alternate content states. There is no control-tree
+search fallback: inserting a text control into public `Inlines` alone does not declare it searchable.
+Set each text block's `SourceSpan` to the corresponding Markdown source span. The base `BlockNode`
+implementation handles a directly exposed `MarkdownTextBlock`; wrapped or custom content needs an override.
+
+Each nested text block retains its own UTF-16 offsets. Its parent layout contains one `\uFFFC` placeholder
+for the embedded control, rather than the child's flattened text. Apply search ranges to the returned block.
+
+Document `SelectAll`, `SelectedText`/copy, and `ClearSelection` also use these declarations before and after
+mounting. Omitting a presenter preserves selected content; `CanCopy` reflects whether the same document copy
+projection is nonempty. Selection/copy excludes content hidden with `IsVisible=false`, including hidden
+content ancestors, while clearing also removes hidden declared ranges. Shared scopes reach renderers through
+unrealized content wrappers. Pointer hit testing remains visual: an undeclared label can have its own local
+selection, but document commands neither include nor clear it.
+
+Use `MarkdownTextProjector.Project(snapshot)` when you do not need Avalonia controls at all.
+`RenderedTextProjection` remains a separate, layout-refreshed snapshot of the actual visual text; it can differ
+from content search when a template hides content or adds labels. Creating a document updates its content
+synchronously, while visual descendants appear through the normal template and layout lifecycle.
+
 ### Customizing Resources
 
 The `<ResourceInclude Source="avares://LiveMarkdown.Avalonia/Defaults.axaml"/>` line in your `App.axaml` imports the
