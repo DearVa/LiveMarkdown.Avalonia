@@ -18,6 +18,7 @@
     <Setter Property="KeyBadgeFontSize" Value="{DynamicResource FontSizeS}"/>
     <Setter Property="Foreground" Value="{DynamicResource ForegroundColor}"/>
     <Setter Property="SecondaryForeground" Value="{DynamicResource ForegroundColor}"/>
+    <Setter Property="ArrowFill" Value="{DynamicResource ForegroundColor}"/>
     <Setter Property="LineStroke" Value="{DynamicResource BorderColor}"/>
     <Setter Property="ThickLineStroke" Value="{DynamicResource BorderColor}"/>
     <Setter Property="DottedLineStroke" Value="{DynamicResource BorderColor}"/>

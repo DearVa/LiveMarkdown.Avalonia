@@ -243,9 +243,15 @@ You can also include the default Mermaid styles and override them from your appl
 <StyleInclude Source="avares://LiveMarkdown.Avalonia.Mermaid/Styles.axaml"/>
 ```
 
-#### Mermaider options
+#### Supported Diagrams & Mermaider options
 
-`MermaidPresenter.RenderOptions` lets the native renderer use the same Mermaider options for the parts of rendering that are still owned by Mermaider: parsing constraints, layout spacing, custom layout providers, strict mode, and rounded-edge routing.
+`LiveMarkdown.Avalonia.Mermaid` natively renders all **24** Mermaid diagram types supported by Mermaider 0.19.0 directly through Avalonia `DrawingContext` (no browser or SVG DOM dependency):
+
+- **Flow & Architecture**: Flowchart, State, Sequence, Class, Entity Relationship (ER), Requirement, C4 (Context / Container / Component / Dynamic / Deployment), Architecture, Block
+- **Planning & Docs**: Gantt, Mindmap, Kanban, User Journey, Timeline, Git Graph
+- **Data & Specialized**: XY Chart (bar / line / box), Pie, Quadrant, Radar, Treemap, Venn, Sankey, Packet, TreeView
+
+`MermaidPresenter.RenderOptions` lets the native renderer use Mermaider options for parsing constraints, layout spacing, custom layout providers, strict mode, and rounded-edge routing:
 
 ```csharp
 using LiveMarkdown.Avalonia;
@@ -271,7 +277,7 @@ var presenter = new MermaidPresenter
 
 `StrictStylingOptions` defaults to stripping source-authored styles. The example explicitly uses `Block` to reject them.
 
-The native renderer intentionally does not map `RenderOptions` color, font, or theme values back into Avalonia properties. Use Avalonia styles for visual appearance instead, for example `md|MermaidPresenter.MermaidBlock` for the presenter and renderer-part selectors such as `md|MermaidPresenter md|DefaultRenderer` for diagram-specific tokens.
+The native renderer intentionally does not map `RenderOptions` color, font, or theme values back into Avalonia properties. Use Avalonia styles for visual appearance instead, for example `md|MermaidPresenter.MermaidBlock` for the presenter and renderer-part selectors such as `md|MermaidPresenter md|DefaultRenderer` (or `md|GanttRenderer`, `md|C4Renderer`, etc.) for diagram-specific tokens.
 
 For Markdown Mermaid blocks, complex `RenderOptions` objects are usually easiest to configure in C# in one central place. You can also assign a shared options object from a style:
 
@@ -281,12 +287,39 @@ For Markdown Mermaid blocks, complex `RenderOptions` objects are usually easiest
 </Style>
 ```
 
-Current native synchronization scope:
+Current native synchronization scope & upstream Mermaider 0.19.0 notes:
 
-- Flowchart and state diagrams pass `Padding`, `NodeSpacing`, `LayerSpacing`, `LayoutProvider`, `Strict`, and `RoundedEdges` to Mermaider layout.
-- Class and ER diagrams use `RenderOptions.LayoutProvider` when supplied.
-- Sequence diagrams use Mermaider's sequence layout, which currently does not accept `RenderOptions`.
+- Flowchart, state, and requirement diagrams honor `Padding`, `NodeSpacing`, `LayerSpacing`, and related `RenderOptions` constraints (`AllowedDiagrams`, `Limits`, `ParseMode`).
+- Mermaider 0.19.0 defaults `RenderOptions.ParseMode` to `ParseMode.Strict` and attaches `ParseDiagnostics.Locate` line/column context on parse errors; set `ParseMode = ParseMode.Lenient` if legacy unvalidated diagrams are required.
+- Upstream syntax specifics: `radar-beta` requires ASCII axis IDs with optional quoted display labels (`axis id["Label"]`); `block-beta` uses explicit edge lines (`A -->|label| B`) rather than inline flowchart arrow blocks; `treeView-beta` uses `## description` and `icon(...)` annotations; `xychart-beta` `box` series expect 5-value `[min, q1, median, q3, max]` entries; `packet-beta` supports bit indices `0..4095`.
 - Colors, fonts, and Mermaid theme variables remain Avalonia style concerns in native rendering.
+
+#### Customizing Colors & Sizes
+
+`MermaidPresenter` exposes global palette, semantic brush, and proportional font-scaling properties, while each diagram renderer (`GanttRenderer`, `KanbanRenderer`, `MindmapRenderer`, `C4Renderer`, etc.) exposes diagram-specific palettes and geometry tokens:
+
+- **Global colors & font scaling** on `MermaidPresenter`:
+  - `DataPalette` accepts a `MermaidColorPalette` (including comma- or semicolon-delimited hex/named color strings in XAML, e.g. `"#2563EB, #059669, #D97706, #DC2626"`).
+  - Semantic status brushes (`InfoBrush`, `SuccessBrush`, `WarningBrush`, `DangerBrush`, `NeutralBrush`) drive semantic elements such as Gantt task states, Kanban priorities, Journey sentiment, Requirement risk badges, and folder bands.
+  - `FontSize` (default `14` on `MermaidPresenter`, supporting both property inheritance and style setters) proportionally scales font sizes across the **18** renderers whose layouts are computed natively in Avalonia (`Gantt`, `Mindmap`, `XYChart`, `Kanban`, `Journey`, `Requirement`, `C4`, `Block`, `Sankey`, `Packet`, `TreeView`, `Pie`, `Quadrant`, `Timeline`, `GitGraph`, `Radar`, `Treemap`, `Venn`). Setting an explicit font-size property on an individual renderer overrides global scaling.
+- **Per-renderer overrides & upstream-positioned diagrams**:
+  - Each renderer part can be styled in XAML via nested selectors (e.g. `md|MermaidPresenter md|GanttRenderer`) for fine-grained palette overrides, corner radii (`BarCornerRadius`, `CardCornerRadius`, `CellCornerRadius`), row/column sizing (`RowHeight`, `MinColumnWidth`, `MaxLabelWidth`, `NodeWidth`), and stroke widths. `RequirementRenderer` inherits `RenderOptions.Padding`, `NodeSpacing`, and `LayerSpacing` unless overridden by explicit `RequirementRenderer.NodeSpacing` / `LayerSpacing` setters.
+  - The **6** diagrams whose node positions and sizes are pre-computed during parsing by Mermaider (`Flowchart`, `State`, `Sequence`, `Class`, `ER`, `Architecture`) keep their upstream topology untouched; spacing for `Flowchart`, `State`, and `Requirement` is configured via `RenderOptions` (`NodeSpacing`, `LayerSpacing`, `Padding`), while colors, strokes, corner radii, and junction sizes remain styleable in Avalonia.
+
+```xml
+<Style Selector="md|MermaidPresenter.MermaidBlock">
+  <Setter Property="FontSize" Value="15"/>
+  <Setter Property="DataPalette" Value="#2563EB, #0D9488, #D97706, #E11D48"/>
+  <Setter Property="SuccessBrush" Value="#16A34A"/>
+  <Setter Property="DangerBrush" Value="#DC2626"/>
+</Style>
+
+<Style Selector="md|MermaidPresenter.MermaidBlock md|GanttRenderer">
+  <Setter Property="RowHeight" Value="36"/>
+  <Setter Property="MaxLabelWidth" Value="300"/>
+  <Setter Property="BarCornerRadius" Value="6"/>
+</Style>
+```
 
 ### 7. (Optional) Configure Image cache
 

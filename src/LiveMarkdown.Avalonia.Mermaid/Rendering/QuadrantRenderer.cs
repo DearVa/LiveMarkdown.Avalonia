@@ -288,10 +288,35 @@ public class QuadrantRenderer : MermaidRenderer
         IReadOnlyList<double> DividerDashPattern
     );
 
+    private readonly record struct PlacementKey(
+        QuadrantChart Chart,
+        FontFamily FontFamily,
+        double ChartSize,
+        double Padding,
+        double TitleHeight,
+        double YAxisLabelReserve,
+        double QuadrantLabelTopOffset,
+        double PointLabelOffset,
+        double PointRadius,
+        double PointLabelFontSize,
+        double QuadrantLabelFontSize
+    );
+
+    private readonly record struct PlacedPoint(Point Center, Rect LabelBounds);
+    private readonly record struct QuadrantLayoutMetrics(double ChartLeft, double ChartTop, double AxisBottomPad, double Width, double Height);
+
+    private PlacementKey _cachedPlacementKey;
+    private PlacedPoint[]? _cachedPoints;
+
     /// <summary>
     /// Calculates the desired size for the chart using this renderer part's current styled values.
     /// </summary>
-    public Size MeasureDiagram(QuadrantChart chart) => Measure(chart, CreateStyleSnapshot());
+    public Size MeasureDiagram(QuadrantChart chart)
+    {
+        var style = CreateStyleSnapshot();
+        var metrics = CreateLayoutMetrics(chart, style, chart.Title is { Length: > 0 });
+        return new Size(metrics.Width, metrics.Height);
+    }
 
     /// <summary>
     /// Draws a quadrant chart using this renderer part's current styled values.
@@ -326,24 +351,38 @@ public class QuadrantRenderer : MermaidRenderer
         DrawQuadrant(dc, presenter, style, chartLeft, chartTop + half, half, half, GetFill(style, 2), chart.Quadrant3, hasPoints);
         DrawQuadrant(dc, presenter, style, chartLeft + half, chartTop + half, half, half, GetFill(style, 3), chart.Quadrant4, hasPoints);
 
-        var borderPen = presenter.NodePen;
-        dc.DrawRectangle(null, borderPen, new Rect(chartLeft, chartTop, style.ChartSize, style.ChartSize));
+        dc.DrawRectangle(null, presenter.NodePen, new Rect(chartLeft, chartTop, style.ChartSize, style.ChartSize));
 
-        var dividerPen = new Pen(presenter.NodeStroke, DividerStrokeThickness, new DashStyle(style.DividerDashPattern, 0));
-        dc.DrawLine(dividerPen, new Point(chartLeft + half, chartTop), new Point(chartLeft + half, chartTop + style.ChartSize));
-        dc.DrawLine(dividerPen, new Point(chartLeft, chartTop + half), new Point(chartLeft + style.ChartSize, chartTop + half));
+        var dividerPen = MermaidPaintCache.GetPen(
+            presenter.NodeStroke ?? Brushes.Gray,
+            DividerStrokeThickness,
+            style.DividerDashPattern);
+        if (dividerPen is not null)
+        {
+            dc.DrawLine(dividerPen, new Point(chartLeft + half, chartTop), new Point(chartLeft + half, chartTop + style.ChartSize));
+            dc.DrawLine(dividerPen, new Point(chartLeft, chartTop + half), new Point(chartLeft + style.ChartSize, chartTop + half));
+        }
 
         DrawAxisLabels(dc, presenter, style, chart, chartLeft, chartTop, hasPoints, metrics.AxisBottomPad);
 
-        var occupied = chart.Points.Select(point => new Rect(
-            chartLeft + point.X * style.ChartSize - style.PointRadius,
-            chartTop + (1 - point.Y) * style.ChartSize - style.PointRadius,
-            style.PointRadius * 2,
-            style.PointRadius * 2)).ToList();
-        var area = new Rect(chartLeft + 4, chartTop + 4, Math.Max(0, style.ChartSize - 8), Math.Max(0, style.ChartSize - 8));
-        foreach (var point in chart.Points)
+        var placedPoints = GetOrPlacePoints(presenter, chart, style, chartLeft, chartTop);
+        var pointStroke = MermaidPaintCache.GetPen(presenter.BackgroundBrush ?? Brushes.Transparent, PointStrokeThickness);
+        for (var i = 0; i < placedPoints.Length; i++)
         {
-            DrawPoint(dc, presenter, style, point, chartLeft, chartTop, occupied, area);
+            var placed = placedPoints[i];
+            dc.DrawEllipse(
+                presenter.ArrowFill,
+                pointStroke,
+                placed.Center,
+                style.PointRadius,
+                style.PointRadius);
+            MermaidTextRenderer.DrawTextInRect(
+                dc,
+                presenter,
+                chart.Points[i].Label,
+                placed.LabelBounds,
+                style.PointLabelFontSize,
+                presenter.Foreground);
         }
     }
 
@@ -351,11 +390,76 @@ public class QuadrantRenderer : MermaidRenderer
     protected override bool ShouldInvalidatePresenterMeasure(AvaloniaProperty property) =>
         property.Name is nameof(ChartSize) or nameof(Padding) or nameof(TitleHeight) or nameof(XAxisLabelReserve) or nameof(YAxisLabelReserve);
 
-    private static Size Measure(QuadrantChart chart, Style style)
+    private PlacedPoint[] GetOrPlacePoints(
+        MermaidPresenter presenter,
+        QuadrantChart chart,
+        Style style,
+        double chartLeft,
+        double chartTop)
     {
-        var hasTitle = chart.Title is { Length: > 0 };
-        var metrics = CreateLayoutMetrics(chart, style, hasTitle);
-        return new Size(metrics.Width, metrics.Height);
+        var key = new PlacementKey(
+            chart,
+            presenter.FontFamily,
+            style.ChartSize,
+            style.Padding,
+            style.TitleHeight,
+            style.YAxisLabelReserve,
+            style.QuadrantLabelTopOffset,
+            style.PointLabelOffset,
+            style.PointRadius,
+            style.PointLabelFontSize,
+            style.QuadrantLabelFontSize);
+        if (_cachedPoints is not null && _cachedPlacementKey == key)
+        {
+            return _cachedPoints;
+        }
+
+        var occupied = new List<Rect>(chart.Points.Count * 2 + 4);
+        var half = style.ChartSize / 2;
+        AddQuadrantLabelObstacle(chart.Quadrant2, chartLeft, chartTop);
+        AddQuadrantLabelObstacle(chart.Quadrant1, chartLeft + half, chartTop);
+        AddQuadrantLabelObstacle(chart.Quadrant3, chartLeft, chartTop + half);
+        AddQuadrantLabelObstacle(chart.Quadrant4, chartLeft + half, chartTop + half);
+
+        var centers = new Point[chart.Points.Count];
+        for (var i = 0; i < chart.Points.Count; i++)
+        {
+            var point = chart.Points[i];
+            var x = chartLeft + point.X * style.ChartSize;
+            var y = chartTop + (1 - point.Y) * style.ChartSize;
+            centers[i] = new Point(x, y);
+            occupied.Add(new Rect(x - style.PointRadius, y - style.PointRadius, style.PointRadius * 2, style.PointRadius * 2));
+        }
+
+        var area = new Rect(chartLeft + 4, chartTop + 4, Math.Max(0, style.ChartSize - 8), Math.Max(0, style.ChartSize - 8));
+        var result = new PlacedPoint[chart.Points.Count];
+        for (var i = 0; i < chart.Points.Count; i++)
+        {
+            var point = chart.Points[i];
+            var center = centers[i];
+            var measured = MermaidTextRenderer.MeasureText(presenter, point.Label, style.PointLabelFontSize);
+            var labelWidth = Math.Max(1, Math.Min(measured.Width + 4, area.Width));
+            var anchor = new Point(center.X, center.Y + style.PointRadius + style.PointLabelOffset + measured.Height / 2);
+            var bounds = MermaidLabelPlacement.Place(new Size(labelWidth, measured.Height), anchor, occupied, area);
+            occupied.Add(bounds);
+            result[i] = new PlacedPoint(center, bounds);
+        }
+
+        _cachedPlacementKey = key;
+        _cachedPoints = result;
+        return result;
+
+        void AddQuadrantLabelObstacle(string? label, double qx, double qy)
+        {
+            if (label is not { Length: > 0 })
+            {
+                return;
+            }
+
+            var measured = MermaidTextRenderer.MeasureText(presenter, label, style.QuadrantLabelFontSize, FontWeight.SemiBold);
+            var cy = qy + style.QuadrantLabelTopOffset;
+            occupied.Add(new Rect(qx + half / 2 - measured.Width / 2, cy - measured.Height / 2, measured.Width, measured.Height));
+        }
     }
 
     private static QuadrantLayoutMetrics CreateLayoutMetrics(QuadrantChart chart, Style style, bool hasTitle)
@@ -382,10 +486,10 @@ public class QuadrantRenderer : MermaidRenderer
             QuadrantLabelTopOffset,
             PointLabelOffset,
             PointRadius,
-            TitleFontSize,
-            PointLabelFontSize,
-            QuadrantLabelFontSize,
-            AxisLabelFontSize,
+            ResolveFontSize(Owner, TitleFontSizeProperty, TitleFontSize),
+            ResolveFontSize(Owner, PointLabelFontSizeProperty, PointLabelFontSize),
+            ResolveFontSize(Owner, QuadrantLabelFontSizeProperty, QuadrantLabelFontSize),
+            ResolveFontSize(Owner, AxisLabelFontSizeProperty, AxisLabelFontSize),
             QuadrantFills,
             DividerDashPattern);
 
@@ -477,13 +581,15 @@ public class QuadrantRenderer : MermaidRenderer
         if (chart.YAxisBottom is { Length: > 0 })
         {
             var yPos = hasPoints ? bottom : chartTop + half + half / 2;
-            DrawRotatedAxisText(dc, presenter, style, chart.YAxisBottom, chartLeft - style.AxisLabelPadding, yPos);
+            var alignment = hasPoints ? TextAlignment.Left : TextAlignment.Center;
+            DrawRotatedAxisText(dc, presenter, style, chart.YAxisBottom, chartLeft - style.AxisLabelPadding, yPos, alignment);
         }
 
         if (chart.YAxisTop is { Length: > 0 })
         {
             var yPos = hasPoints ? chartTop : chartTop + half / 2;
-            DrawRotatedAxisText(dc, presenter, style, chart.YAxisTop, chartLeft - style.AxisLabelPadding, yPos);
+            var alignment = hasPoints ? TextAlignment.Right : TextAlignment.Center;
+            DrawRotatedAxisText(dc, presenter, style, chart.YAxisTop, chartLeft - style.AxisLabelPadding, yPos, alignment);
         }
     }
 
@@ -504,53 +610,26 @@ public class QuadrantRenderer : MermaidRenderer
         MermaidTextRenderer.DrawText(dc, presenter, text, x, y, style.AxisLabelFontSize, presenter.SecondaryForeground, alignment);
     }
 
-    private static void DrawRotatedAxisText(DrawingContext dc, MermaidPresenter presenter, Style style, string text, double x, double y)
+    private static void DrawRotatedAxisText(
+        DrawingContext dc,
+        MermaidPresenter presenter,
+        Style style,
+        string text,
+        double x,
+        double y,
+        TextAlignment alignment)
     {
         var matrix = Matrix.CreateTranslation(-x, -y) *
             Matrix.CreateRotation(-Math.PI / 2) *
             Matrix.CreateTranslation(x, y);
         using (dc.PushTransform(matrix))
         {
-            MermaidTextRenderer.DrawText(dc, presenter, text, x, y, style.AxisLabelFontSize, presenter.SecondaryForeground, TextAlignment.Right);
+            MermaidTextRenderer.DrawText(dc, presenter, text, x, y, style.AxisLabelFontSize, presenter.SecondaryForeground, alignment);
         }
-    }
-
-    private static void DrawPoint(
-        DrawingContext dc,
-        MermaidPresenter presenter,
-        Style style,
-        QuadrantPoint point,
-        double chartLeft,
-        double chartTop,
-        List<Rect> occupied,
-        Rect area)
-    {
-        var x = chartLeft + point.X * style.ChartSize;
-        var y = chartTop + (1 - point.Y) * style.ChartSize;
-
-        dc.DrawEllipse(
-            presenter.ArrowFill,
-            new Pen(presenter.BackgroundBrush ?? Brushes.Transparent, PointStrokeThickness),
-            new Point(x, y),
-            style.PointRadius,
-            style.PointRadius);
-        var text = MermaidTextRenderer.CreateFormattedText(
-            presenter,
-            point.Label,
-            style.PointLabelFontSize,
-            presenter.Foreground,
-            TextAlignment.Center);
-        text.MaxTextWidth = Math.Max(1, Math.Min(text.Width, area.Width));
-        var anchor = new Point(x, y + style.PointRadius + style.PointLabelOffset + text.Height / 2);
-        var bounds = MermaidLabelPlacement.Place(new Size(text.MaxTextWidth, text.Height), anchor, occupied, area);
-        occupied.Add(bounds);
-        MermaidTextRenderer.DrawTextInRect(dc, presenter, point.Label, bounds, style.PointLabelFontSize, presenter.Foreground);
     }
 
     private static IBrush GetFill(Style style, int index) =>
         style.QuadrantFills.Count > 0 ?
             style.QuadrantFills[index % style.QuadrantFills.Count] :
             DefaultQuadrantFills[index % DefaultQuadrantFills.Count];
-
-    private readonly record struct QuadrantLayoutMetrics(double ChartLeft, double ChartTop, double AxisBottomPad, double Width, double Height);
 }

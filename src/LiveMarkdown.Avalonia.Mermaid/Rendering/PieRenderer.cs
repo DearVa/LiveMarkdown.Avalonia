@@ -16,12 +16,7 @@ namespace LiveMarkdown.Avalonia;
 /// </remarks>
 public class PieRenderer : MermaidRenderer
 {
-    private static readonly IReadOnlyList<Color> DefaultSlicePalette =
-    [
-        Color.Parse("#4e79a7"), Color.Parse("#f28e2b"), Color.Parse("#e15759"), Color.Parse("#76b7b2"),
-        Color.Parse("#59a14f"), Color.Parse("#edc948"), Color.Parse("#b07aa1"), Color.Parse("#ff9da7"),
-        Color.Parse("#9c755f"), Color.Parse("#bab0ac")
-    ];
+    private static readonly IReadOnlyList<Color> DefaultSlicePalette = MermaidPaintCache.DefaultDataPalette;
 
     // Mermaider's SVG renderer suppresses tiny labels below 3% to avoid unreadable slice text.
     private const double SliceLabelMinimumPercentage = 3;
@@ -338,10 +333,38 @@ public class PieRenderer : MermaidRenderer
         IReadOnlyList<Color> SlicePalette
     );
 
+    private readonly record struct SliceCacheKey(
+        PieChart Chart,
+        double Radius,
+        double CenterX,
+        double TitleHeight,
+        double PieTopPadding,
+        double LabelRadiusRatio
+    );
+
+    private readonly record struct SliceDrawInfo(
+        bool IsFullCircle,
+        StreamGeometry? Geometry,
+        double Fraction,
+        Point LabelPosition,
+        string LegendText
+    );
+
+    private readonly record struct PieLayoutMetrics(double CenterY, double LegendTop, double Width, double Height);
+
+    private SliceCacheKey _cachedSliceKey;
+    private SliceDrawInfo[]? _cachedSlices;
+    private double _cachedTotal;
+
     /// <summary>
     /// Calculates the desired size for the chart using this renderer part's current styled values.
     /// </summary>
-    public Size MeasureDiagram(PieChart chart) => Measure(chart, CreateStyleSnapshot());
+    public Size MeasureDiagram(PieChart chart)
+    {
+        var style = CreateStyleSnapshot();
+        var metrics = CreateLayoutMetrics(Owner, chart, style, chart.Title is { Length: > 0 });
+        return new Size(metrics.Width, metrics.Height);
+    }
 
     /// <summary>
     /// Draws a pie chart using this renderer part's current styled values.
@@ -349,9 +372,8 @@ public class PieRenderer : MermaidRenderer
     public void RenderDiagram(DrawingContext dc, MermaidPresenter presenter, PieChart chart)
     {
         var style = CreateStyleSnapshot();
-        var total = chart.Slices.Sum(static slice => slice.Value);
         var hasTitle = chart.Title is { Length: > 0 };
-        var metrics = CreateLayoutMetrics(chart, style, hasTitle);
+        var metrics = CreateLayoutMetrics(presenter, chart, style, hasTitle);
 
         if (hasTitle)
         {
@@ -368,44 +390,118 @@ public class PieRenderer : MermaidRenderer
                 FontWeight.Bold);
         }
 
-        if (total <= 0 || chart.Slices.Count == 0)
+        var slices = GetOrBuildSlices(chart, style, metrics.CenterY, out var total);
+        if (total <= 0 || slices.Length == 0)
         {
             return;
         }
 
+        var sliceStroke = MermaidPaintCache.GetPen(presenter.BackgroundBrush ?? Brushes.Transparent, SliceStrokeThickness);
+        for (var i = 0; i < slices.Length; i++)
+        {
+            var slice = slices[i];
+            var color = MermaidPaintCache.GetPaletteColor(style.SlicePalette, i);
+            var fill = MermaidPaintCache.GetBrush(color);
+
+            if (slice.IsFullCircle)
+            {
+                dc.DrawEllipse(fill, sliceStroke, new Point(style.CenterX, metrics.CenterY), style.Radius, style.Radius);
+            }
+            else if (slice.Geometry is not null)
+            {
+                dc.DrawGeometry(fill, sliceStroke, slice.Geometry);
+            }
+
+            var pct = slice.Fraction * 100;
+            if (pct >= SliceLabelMinimumPercentage)
+            {
+                MermaidTextRenderer.DrawText(
+                    dc,
+                    presenter,
+                    $"{FormatNumber(pct)}%",
+                    slice.LabelPosition.X,
+                    slice.LabelPosition.Y,
+                    style.LabelFontSize,
+                    MermaidPaintCache.GetContrastForeground(color),
+                    TextAlignment.Center,
+                    centerVertically: true,
+                    FontWeight.SemiBold);
+            }
+        }
+
+        DrawLegend(dc, presenter, style, slices, metrics.LegendTop);
+    }
+
+    /// <inheritdoc/>
+    protected override bool ShouldInvalidatePresenterMeasure(AvaloniaProperty property) =>
+        property.Name is nameof(Radius) or nameof(CenterX) or nameof(LegendX) or nameof(LegendWidth) or nameof(LegendRowHeight) or
+            nameof(TitleHeight) or nameof(LegendFontSize) or nameof(LegendTextOffset) or
+            nameof(PieTopPadding) or nameof(PieBottomPadding) or nameof(PieRightPadding) or nameof(LegendTopPadding) or nameof(LegendBottomPadding);
+
+    private SliceDrawInfo[] GetOrBuildSlices(PieChart chart, Style style, double centerY, out double total)
+    {
+        var key = new SliceCacheKey(
+            chart,
+            style.Radius,
+            style.CenterX,
+            style.TitleHeight,
+            style.PieTopPadding,
+            style.LabelRadiusRatio);
+        if (_cachedSlices is not null && _cachedSliceKey == key)
+        {
+            total = _cachedTotal;
+            return _cachedSlices;
+        }
+
+        total = chart.Slices.Sum(static slice => slice.Value);
+        if (total <= 0 || chart.Slices.Count == 0)
+        {
+            _cachedSliceKey = key;
+            _cachedTotal = total;
+            _cachedSlices = [];
+            return _cachedSlices;
+        }
+
+        var result = new SliceDrawInfo[chart.Slices.Count];
         var startAngle = 0.0;
         for (var i = 0; i < chart.Slices.Count; i++)
         {
             var slice = chart.Slices[i];
             var fraction = slice.Value / total;
             var sweepAngle = fraction * 2 * Math.PI;
-            var color = GetPaletteColor(style.SlicePalette, i);
-            var fill = new SolidColorBrush(color);
-            var stroke = new Pen(presenter.BackgroundBrush ?? Brushes.Transparent, SliceStrokeThickness);
+            var isFull = sweepAngle >= (2 * Math.PI) - FullCircleTolerance;
+            StreamGeometry? geom = null;
+            if (!isFull)
+            {
+                var x1 = style.CenterX + style.Radius * Math.Cos(startAngle);
+                var y1 = centerY + style.Radius * Math.Sin(startAngle);
+                var x2 = style.CenterX + style.Radius * Math.Cos(startAngle + sweepAngle);
+                var y2 = centerY + style.Radius * Math.Sin(startAngle + sweepAngle);
 
-            DrawSlice(dc, fill, stroke, style.CenterX, metrics.CenterY, style.Radius, startAngle, sweepAngle);
-            DrawSliceLabel(dc, presenter, style, fraction, metrics.CenterY, startAngle, sweepAngle);
+                geom = new StreamGeometry();
+                using var ctx = geom.Open();
+                ctx.BeginFigure(new Point(style.CenterX, centerY), isFilled: true);
+                ctx.LineTo(new Point(x1, y1));
+                ctx.ArcTo(new Point(x2, y2), new Size(style.Radius, style.Radius), 0, sweepAngle > Math.PI, SweepDirection.Clockwise);
+                ctx.EndFigure(isClosed: true);
+            }
 
+            var midAngle = startAngle + sweepAngle / 2;
+            var labelR = style.Radius * style.LabelRadiusRatio;
+            var labelPos = new Point(style.CenterX + labelR * Math.Cos(midAngle), centerY + labelR * Math.Sin(midAngle));
+            var legendText = chart.ShowData ? $"{slice.Label} ({FormatNumber(slice.Value)})" : slice.Label;
+
+            result[i] = new SliceDrawInfo(isFull, geom, fraction, labelPos, legendText);
             startAngle += sweepAngle;
         }
 
-        DrawLegend(dc, presenter, style, chart, metrics.LegendTop);
+        _cachedSliceKey = key;
+        _cachedTotal = total;
+        _cachedSlices = result;
+        return result;
     }
 
-    /// <inheritdoc/>
-    protected override bool ShouldInvalidatePresenterMeasure(AvaloniaProperty property) =>
-        property.Name is nameof(Radius) or nameof(CenterX) or nameof(LegendX) or nameof(LegendWidth) or nameof(LegendRowHeight) or
-            nameof(TitleHeight) or
-            nameof(PieTopPadding) or nameof(PieBottomPadding) or nameof(PieRightPadding) or nameof(LegendTopPadding) or nameof(LegendBottomPadding);
-
-    private static Size Measure(PieChart chart, Style style)
-    {
-        var hasTitle = chart.Title is { Length: > 0 };
-        var metrics = CreateLayoutMetrics(chart, style, hasTitle);
-        return new Size(metrics.Width, metrics.Height);
-    }
-
-    private static PieLayoutMetrics CreateLayoutMetrics(PieChart chart, Style style, bool hasTitle)
+    private static PieLayoutMetrics CreateLayoutMetrics(MermaidPresenter? presenter, PieChart chart, Style style, bool hasTitle)
     {
         var titleHeight = hasTitle ? style.TitleHeight : 0.0;
         var centerY = titleHeight + style.PieTopPadding + style.Radius;
@@ -413,7 +509,20 @@ public class PieRenderer : MermaidRenderer
         var legendTop = titleHeight + style.LegendTopPadding;
         var legendHeight = chart.Slices.Count * style.LegendRowHeight;
         var height = Math.Max(chartHeight, legendTop + legendHeight + style.LegendBottomPadding);
-        var width = Math.Max(style.CenterX + style.Radius + style.PieRightPadding, style.LegendX + style.LegendWidth);
+
+        var maxLegendWidth = style.LegendWidth;
+        if (chart.Slices.Count > 0)
+        {
+            foreach (var slice in chart.Slices)
+            {
+                var text = chart.ShowData ? $"{slice.Label} ({FormatNumber(slice.Value)})" : slice.Label;
+                var textW = MermaidTextRenderer.MeasureText(presenter, text, style.LegendFontSize).Width;
+                maxLegendWidth = Math.Max(maxLegendWidth, style.LegendTextOffset + textW + 16);
+            }
+        }
+
+        var effectiveLegendX = Math.Max(style.LegendX, style.CenterX + style.Radius + style.PieRightPadding);
+        var width = Math.Max(style.CenterX + style.Radius + style.PieRightPadding, effectiveLegendX + maxLegendWidth);
         return new PieLayoutMetrics(centerY, legendTop, width, height);
     }
 
@@ -434,98 +543,32 @@ public class PieRenderer : MermaidRenderer
             LegendTopPadding,
             LegendBottomPadding,
             LabelRadiusRatio,
-            TitleFontSize,
-            LabelFontSize,
-            LegendFontSize,
-            SlicePalette);
+            ResolveFontSize(Owner, TitleFontSizeProperty, TitleFontSize),
+            ResolveFontSize(Owner, LabelFontSizeProperty, LabelFontSize),
+            ResolveFontSize(Owner, LegendFontSizeProperty, LegendFontSize),
+            ResolvePalette(Owner, SlicePaletteProperty, SlicePalette));
 
-    private static void DrawSlice(
-        DrawingContext dc,
-        IBrush fill,
-        IPen stroke,
-        double centerX,
-        double centerY,
-        double radius,
-        double startAngle,
-        double sweepAngle)
+    private static void DrawLegend(DrawingContext dc, MermaidPresenter presenter, Style style, SliceDrawInfo[] slices, double legendTop)
     {
-        if (sweepAngle >= (2 * Math.PI) - FullCircleTolerance)
+        var legendX = Math.Max(style.LegendX, style.CenterX + style.Radius + style.PieRightPadding);
+        for (var i = 0; i < slices.Length; i++)
         {
-            dc.DrawEllipse(fill, stroke, new Point(centerX, centerY), radius, radius);
-            return;
-        }
-
-        var x1 = centerX + radius * Math.Cos(startAngle);
-        var y1 = centerY + radius * Math.Sin(startAngle);
-        var x2 = centerX + radius * Math.Cos(startAngle + sweepAngle);
-        var y2 = centerY + radius * Math.Sin(startAngle + sweepAngle);
-
-        var geometry = new StreamGeometry();
-        using (var ctx = geometry.Open())
-        {
-            ctx.BeginFigure(new Point(centerX, centerY), isFilled: true);
-            ctx.LineTo(new Point(x1, y1));
-            ctx.ArcTo(new Point(x2, y2), new Size(radius, radius), 0, sweepAngle > Math.PI, SweepDirection.Clockwise);
-            ctx.EndFigure(isClosed: true);
-        }
-
-        dc.DrawGeometry(fill, stroke, geometry);
-    }
-
-    private static void DrawSliceLabel(
-        DrawingContext dc,
-        MermaidPresenter presenter,
-        Style style,
-        double fraction,
-        double centerY,
-        double startAngle,
-        double sweepAngle)
-    {
-        var pct = fraction * 100;
-        if (pct < SliceLabelMinimumPercentage)
-        {
-            return;
-        }
-
-        var midAngle = startAngle + sweepAngle / 2;
-        var labelR = style.Radius * style.LabelRadiusRatio;
-        var x = style.CenterX + labelR * Math.Cos(midAngle);
-        var y = centerY + labelR * Math.Sin(midAngle);
-
-        MermaidTextRenderer.DrawText(
-            dc,
-            presenter,
-            $"{FormatNumber(pct)}%",
-            x,
-            y,
-            style.LabelFontSize,
-            Brushes.White,
-            TextAlignment.Center,
-            centerVertically: true,
-            FontWeight.SemiBold);
-    }
-
-    private static void DrawLegend(DrawingContext dc, MermaidPresenter presenter, Style style, PieChart chart, double legendTop)
-    {
-        for (var i = 0; i < chart.Slices.Count; i++)
-        {
-            var slice = chart.Slices[i];
-            var color = GetPaletteColor(style.SlicePalette, i);
+            var slice = slices[i];
+            var color = MermaidPaintCache.GetPaletteColor(style.SlicePalette, i);
             var y = legendTop + i * style.LegendRowHeight;
 
             dc.DrawRectangle(
-                new SolidColorBrush(color),
+                MermaidPaintCache.GetBrush(color),
                 null,
-                new Rect(style.LegendX, y, style.LegendSwatchSize, style.LegendSwatchSize),
+                new Rect(legendX, y, style.LegendSwatchSize, style.LegendSwatchSize),
                 LegendSwatchCornerRadius,
                 LegendSwatchCornerRadius);
 
-            var text = chart.ShowData ? $"{slice.Label} ({FormatNumber(slice.Value)})" : slice.Label;
             MermaidTextRenderer.DrawText(
                 dc,
                 presenter,
-                text,
-                style.LegendX + style.LegendTextOffset,
+                slice.LegendText,
+                legendX + style.LegendTextOffset,
                 y + style.LegendSwatchSize / 2,
                 style.LegendFontSize,
                 presenter.Foreground,
@@ -534,11 +577,6 @@ public class PieRenderer : MermaidRenderer
         }
     }
 
-    private static Color GetPaletteColor(IReadOnlyList<Color> palette, int index) =>
-        palette.Count > 0 ? palette[index % palette.Count] : DefaultSlicePalette[index % DefaultSlicePalette.Count];
-
     private static string FormatNumber(double value) =>
         value.ToString("0.##", CultureInfo.InvariantCulture);
-
-    private readonly record struct PieLayoutMetrics(double CenterY, double LegendTop, double Width, double Height);
 }

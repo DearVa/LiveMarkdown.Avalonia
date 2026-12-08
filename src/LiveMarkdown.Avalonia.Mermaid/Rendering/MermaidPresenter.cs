@@ -658,14 +658,106 @@ public class MermaidPresenter : Control
     }
 
     /// <summary>
+    /// Defines the <see cref="DataPalette"/> property.
+    /// </summary>
+    public static readonly StyledProperty<MermaidColorPalette?> DataPaletteProperty =
+        AvaloniaProperty.Register<MermaidPresenter, MermaidColorPalette?>(nameof(DataPalette), MermaidColorPalette.Default);
+
+    /// <summary>
+    /// Categorical color palette inherited by chart, Gantt, Kanban, Mindmap, Sankey, XY, Block, Packet, and TreeView renderers when no per-renderer palette is set.
+    /// </summary>
+    public MermaidColorPalette? DataPalette
+    {
+        get => GetValue(DataPaletteProperty);
+        set => SetValue(DataPaletteProperty, value);
+    }
+
+    /// <summary>
+    /// Defines the <see cref="InfoBrush"/> property.
+    /// </summary>
+    public static readonly StyledProperty<IBrush?> InfoBrushProperty =
+        AvaloniaProperty.Register<MermaidPresenter, IBrush?>(nameof(InfoBrush), MermaidPaintCache.GetBrush(MermaidPaintCache.InfoColor));
+
+    /// <summary>
+    /// Semantic accent brush used for informational or active states (such as active Gantt tasks or requirement accents).
+    /// </summary>
+    public IBrush? InfoBrush
+    {
+        get => GetValue(InfoBrushProperty);
+        set => SetValue(InfoBrushProperty, value);
+    }
+
+    /// <summary>
+    /// Defines the <see cref="SuccessBrush"/> property.
+    /// </summary>
+    public static readonly StyledProperty<IBrush?> SuccessBrushProperty =
+        AvaloniaProperty.Register<MermaidPresenter, IBrush?>(nameof(SuccessBrush), MermaidPaintCache.GetBrush(MermaidPaintCache.SuccessColor));
+
+    /// <summary>
+    /// Semantic brush used for positive or planned states (such as planned Gantt tasks, low risk, or positive Journey scores).
+    /// </summary>
+    public IBrush? SuccessBrush
+    {
+        get => GetValue(SuccessBrushProperty);
+        set => SetValue(SuccessBrushProperty, value);
+    }
+
+    /// <summary>
+    /// Defines the <see cref="WarningBrush"/> property.
+    /// </summary>
+    public static readonly StyledProperty<IBrush?> WarningBrushProperty =
+        AvaloniaProperty.Register<MermaidPresenter, IBrush?>(nameof(WarningBrush), MermaidPaintCache.GetBrush(MermaidPaintCache.WarningColor));
+
+    /// <summary>
+    /// Semantic brush used for warning or milestone states (such as Gantt milestones, medium risk, or neutral Journey scores).
+    /// </summary>
+    public IBrush? WarningBrush
+    {
+        get => GetValue(WarningBrushProperty);
+        set => SetValue(WarningBrushProperty, value);
+    }
+
+    /// <summary>
+    /// Defines the <see cref="DangerBrush"/> property.
+    /// </summary>
+    public static readonly StyledProperty<IBrush?> DangerBrushProperty =
+        AvaloniaProperty.Register<MermaidPresenter, IBrush?>(nameof(DangerBrush), MermaidPaintCache.GetBrush(MermaidPaintCache.FailureColor));
+
+    /// <summary>
+    /// Semantic brush used for critical or high-severity states (such as critical Gantt tasks, high risk, or negative Journey scores).
+    /// </summary>
+    public IBrush? DangerBrush
+    {
+        get => GetValue(DangerBrushProperty);
+        set => SetValue(DangerBrushProperty, value);
+    }
+
+    /// <summary>
+    /// Defines the <see cref="NeutralBrush"/> property.
+    /// </summary>
+    public static readonly StyledProperty<IBrush?> NeutralBrushProperty =
+        AvaloniaProperty.Register<MermaidPresenter, IBrush?>(nameof(NeutralBrush), MermaidPaintCache.GetBrush(MermaidPaintCache.NeutralColor));
+
+    /// <summary>
+    /// Semantic brush used for completed or secondary states (such as completed Gantt tasks or external C4 entities).
+    /// </summary>
+    public IBrush? NeutralBrush
+    {
+        get => GetValue(NeutralBrushProperty);
+        set => SetValue(NeutralBrushProperty, value);
+    }
+
+    /// <summary>
     /// Cached EdgeLabelPen based on the current EdgeLabelStroke and EdgeLabelStrokeThickness properties. This is used to optimize pen creation during rendering.
     /// </summary>
     internal IPen? EdgeLabelPen => GetCachedPen(ref _edgeLabelPen, EdgeLabelStroke, EdgeLabelStrokeThickness);
 
     internal IPen? StateEndPen => GetCachedPen(ref _stateEndPen, Foreground, Math.Max(NodeStrokeThickness * 2, 1));
 
+    private readonly record struct CustomPenKey(string? Color, string? Width, IPen? Fallback);
+
     private readonly Dictionary<string, IBrush> _brushCache = new();
-    private readonly Dictionary<string, IPen> _penCache = new();
+    private readonly Dictionary<CustomPenKey, IPen> _penCache = new();
     private static readonly DashStyle DottedDashStyle = new([4, 4], 0);
 
     private IPen? _groupPen;
@@ -686,23 +778,33 @@ public class MermaidPresenter : Control
     private bool _hasDiagram;
     private string? _diagramTypeName;
 
+    private static readonly AvaloniaProperty[] MeasureAffectingProperties =
+    [
+        DocumentProperty,
+        TextProperty,
+        RenderOptionsProperty,
+        FontFamilyProperty,
+        FontSizeProperty,
+        NodeLabelFontSizeProperty,
+        EdgeLabelFontSizeProperty,
+        GroupHeaderFontSizeProperty,
+        MemberFontSizeProperty,
+        AnnotationFontSizeProperty,
+        KeyBadgeFontSizeProperty
+    ];
+
+    private static readonly HashSet<AvaloniaProperty> MeasureAffectingPropertySet =
+        [.. MeasureAffectingProperties];
+
     static MermaidPresenter()
     {
-        AffectsMeasure<MermaidPresenter>(
-            DocumentProperty,
-            TextProperty,
-            RenderOptionsProperty,
-            FontFamilyProperty,
-            FontSizeProperty,
-            NodeLabelFontSizeProperty,
-            EdgeLabelFontSizeProperty,
-            GroupHeaderFontSizeProperty,
-            MemberFontSizeProperty,
-            AnnotationFontSizeProperty,
-            KeyBadgeFontSizeProperty);
+        FontSizeProperty.OverrideDefaultValue<MermaidPresenter>(14.0);
+
+        AffectsMeasure<MermaidPresenter>(MeasureAffectingProperties);
 
         AffectsRender<MermaidPresenter>(
             DocumentProperty,
+            RenderOptionsProperty,
             BackgroundBrushProperty,
             GroupFillProperty,
             GroupHeaderFillProperty,
@@ -727,6 +829,12 @@ public class MermaidPresenter : Control
             DottedLineStrokeThicknessProperty,
             EdgeLabelStrokeProperty,
             EdgeLabelStrokeThicknessProperty,
+            DataPaletteProperty,
+            InfoBrushProperty,
+            SuccessBrushProperty,
+            WarningBrushProperty,
+            DangerBrushProperty,
+            NeutralBrushProperty,
             RenderErrorTextProperty,
             FontFamilyProperty,
             FontSizeProperty,
@@ -777,7 +885,7 @@ public class MermaidPresenter : Control
         var normalizedColor = MermaidStyleValue.NormalizeColor(colorHex);
         var normalizedWidth = MermaidStyleValue.NormalizeLength(widthString);
         if (normalizedColor is null && normalizedWidth is null) return fallback;
-        var key = $"{normalizedColor}_{normalizedWidth}";
+        var key = new CustomPenKey(normalizedColor, normalizedWidth, fallback);
         if (_penCache.TryGetValue(key, out var existingPen)) return existingPen;
 
         var brush = GetCachedBrush(normalizedColor, fallback?.Brush);
@@ -809,12 +917,16 @@ public class MermaidPresenter : Control
     {
         base.OnPropertyChanged(change);
 
+        if (MeasureAffectingPropertySet.Contains(change.Property))
+        {
+            _isMeasureDirty = true;
+        }
+
         switch (change.Property.Name)
         {
             case nameof(Document):
                 _parsedDocument = Document;
                 _isDocumentDirty = Document is null;
-                _isMeasureDirty = true;
                 _state = MermaidDiagramState.Empty;
                 break;
             case nameof(Text):
@@ -823,19 +935,8 @@ public class MermaidPresenter : Control
                 {
                     _parsedDocument = null;
                     _isDocumentDirty = true;
-                    _isMeasureDirty = true;
                     _state = MermaidDiagramState.Empty;
                 }
-                break;
-            case nameof(FontFamily):
-            case nameof(FontSize):
-            case nameof(NodeLabelFontSize):
-            case nameof(EdgeLabelFontSize):
-            case nameof(GroupHeaderFontSize):
-            case nameof(MemberFontSize):
-            case nameof(AnnotationFontSize):
-            case nameof(KeyBadgeFontSize):
-                _isMeasureDirty = true;
                 break;
             case nameof(Foreground):
                 _stateEndPen = null;
@@ -1002,6 +1103,66 @@ public class MermaidPresenter : Control
                 UseRendererPart<VennRenderer>().RenderDiagram(dc, this, vennDiagram);
                 break;
             }
+            case GanttDiagram ganttDiagram:
+            {
+                UseRendererPart<GanttRenderer>().RenderDiagram(dc, this, ganttDiagram);
+                break;
+            }
+            case MindmapDiagram mindmapDiagram:
+            {
+                UseRendererPart<MindmapRenderer>().RenderDiagram(dc, this, mindmapDiagram);
+                break;
+            }
+            case XyChart xyChart:
+            {
+                UseRendererPart<XyChartRenderer>().RenderDiagram(dc, this, xyChart);
+                break;
+            }
+            case KanbanDiagram kanbanDiagram:
+            {
+                UseRendererPart<KanbanRenderer>().RenderDiagram(dc, this, kanbanDiagram);
+                break;
+            }
+            case JourneyDiagram journeyDiagram:
+            {
+                UseRendererPart<JourneyRenderer>().RenderDiagram(dc, this, journeyDiagram);
+                break;
+            }
+            case RequirementDiagram requirementDiagram:
+            {
+                UseRendererPart<RequirementRenderer>().RenderDiagram(dc, this, requirementDiagram);
+                break;
+            }
+            case C4Diagram c4Diagram:
+            {
+                UseRendererPart<C4Renderer>().RenderDiagram(dc, this, c4Diagram);
+                break;
+            }
+            case PositionedArchitectureDiagram architectureDiagram:
+            {
+                UseRendererPart<ArchitectureRenderer>().RenderDiagram(dc, this, architectureDiagram);
+                break;
+            }
+            case BlockDiagram blockDiagram:
+            {
+                UseRendererPart<BlockRenderer>().RenderDiagram(dc, this, blockDiagram);
+                break;
+            }
+            case SankeyDiagram sankeyDiagram:
+            {
+                UseRendererPart<SankeyRenderer>().RenderDiagram(dc, this, sankeyDiagram);
+                break;
+            }
+            case PacketDiagram packetDiagram:
+            {
+                UseRendererPart<PacketRenderer>().RenderDiagram(dc, this, packetDiagram);
+                break;
+            }
+            case TreeViewDiagram treeViewDiagram:
+            {
+                UseRendererPart<TreeViewRenderer>().RenderDiagram(dc, this, treeViewDiagram);
+                break;
+            }
             case PreparedPositionedGraph preparedGraph:
             {
                 UseRendererPart<DefaultRenderer>().RenderGraph(dc, this, preparedGraph, RenderOptions);
@@ -1085,6 +1246,42 @@ public class MermaidPresenter : Control
             case DiagramType.Venn:
                 UseRendererPart<VennRenderer>();
                 break;
+            case DiagramType.Gantt:
+                UseRendererPart<GanttRenderer>();
+                break;
+            case DiagramType.Mindmap:
+                UseRendererPart<MindmapRenderer>();
+                break;
+            case DiagramType.XyChart:
+                UseRendererPart<XyChartRenderer>();
+                break;
+            case DiagramType.Kanban:
+                UseRendererPart<KanbanRenderer>();
+                break;
+            case DiagramType.Journey:
+                UseRendererPart<JourneyRenderer>();
+                break;
+            case DiagramType.Requirement:
+                UseRendererPart<RequirementRenderer>();
+                break;
+            case DiagramType.C4:
+                UseRendererPart<C4Renderer>();
+                break;
+            case DiagramType.Architecture:
+                UseRendererPart<ArchitectureRenderer>();
+                break;
+            case DiagramType.Block:
+                UseRendererPart<BlockRenderer>();
+                break;
+            case DiagramType.Sankey:
+                UseRendererPart<SankeyRenderer>();
+                break;
+            case DiagramType.Packet:
+                UseRendererPart<PacketRenderer>();
+                break;
+            case DiagramType.TreeView:
+                UseRendererPart<TreeViewRenderer>();
+                break;
             default:
                 ClearActiveRendererPart();
                 break;
@@ -1115,6 +1312,9 @@ public class MermaidPresenter : Control
 
             switch (diagramType)
             {
+                case DiagramType.Sequence:
+                    size = UseRendererPart<SequenceRenderer>().MeasureDiagram(this, (PositionedSequenceDiagram)diagram);
+                    break;
                 case DiagramType.Er:
                     var preparedEr = UseRendererPart<ErRenderer>().PrepareDiagram(this, (PositionedErDiagram)diagram);
                     diagram = preparedEr;
@@ -1140,6 +1340,42 @@ public class MermaidPresenter : Control
                     break;
                 case DiagramType.Venn:
                     size = UseRendererPart<VennRenderer>().MeasureDiagram((VennDiagram)diagram);
+                    break;
+                case DiagramType.Gantt:
+                    size = UseRendererPart<GanttRenderer>().MeasureDiagram(this, (GanttDiagram)diagram);
+                    break;
+                case DiagramType.Mindmap:
+                    size = UseRendererPart<MindmapRenderer>().MeasureDiagram(this, (MindmapDiagram)diagram);
+                    break;
+                case DiagramType.XyChart:
+                    size = UseRendererPart<XyChartRenderer>().MeasureDiagram(this, (XyChart)diagram);
+                    break;
+                case DiagramType.Kanban:
+                    size = UseRendererPart<KanbanRenderer>().MeasureDiagram(this, (KanbanDiagram)diagram);
+                    break;
+                case DiagramType.Journey:
+                    size = UseRendererPart<JourneyRenderer>().MeasureDiagram(this, (JourneyDiagram)diagram);
+                    break;
+                case DiagramType.Requirement:
+                    size = UseRendererPart<RequirementRenderer>().MeasureDiagram(this, (RequirementDiagram)diagram);
+                    break;
+                case DiagramType.C4:
+                    size = UseRendererPart<C4Renderer>().MeasureDiagram(this, (C4Diagram)diagram);
+                    break;
+                case DiagramType.Architecture:
+                    size = UseRendererPart<ArchitectureRenderer>().MeasureDiagram(this, (PositionedArchitectureDiagram)diagram);
+                    break;
+                case DiagramType.Block:
+                    size = UseRendererPart<BlockRenderer>().MeasureDiagram(this, (BlockDiagram)diagram);
+                    break;
+                case DiagramType.Sankey:
+                    size = UseRendererPart<SankeyRenderer>().MeasureDiagram(this, (SankeyDiagram)diagram);
+                    break;
+                case DiagramType.Packet:
+                    size = UseRendererPart<PacketRenderer>().MeasureDiagram(this, (PacketDiagram)diagram);
+                    break;
+                case DiagramType.TreeView:
+                    size = UseRendererPart<TreeViewRenderer>().MeasureDiagram(this, (TreeViewDiagram)diagram);
                     break;
             }
 
@@ -1171,9 +1407,10 @@ public class MermaidPresenter : Control
     private Size MeasureError(Exception error)
     {
         var message = $"Failed to render Mermaid diagram: {error.Message}";
-        var width = Math.Clamp(message.Length * Math.Max(EdgeLabelFontSize * 0.55, 6) + 16, 240, 520);
-        var lines = Math.Max(1, Math.Ceiling((message.Length * Math.Max(EdgeLabelFontSize * 0.55, 6)) / Math.Max(width - 16, 1)));
-        var height = (lines * Math.Max(EdgeLabelFontSize * 1.35, 16)) + 16;
+        var singleLine = MermaidTextRenderer.MeasureText(this, message, EdgeLabelFontSize);
+        var width = Math.Clamp(singleLine.Width + 16, 240, 520);
+        var wrapped = MermaidTextRenderer.MeasureText(this, message, EdgeLabelFontSize, maxWidth: Math.Max(1, width - 16));
+        var height = Math.Max(EdgeLabelFontSize * 1.35, wrapped.Height) + 16;
         return new Size(width, height);
     }
 

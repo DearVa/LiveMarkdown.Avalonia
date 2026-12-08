@@ -115,12 +115,41 @@ public class ClassRenderer : MermaidRenderer
         double BoxCornerRadius
     );
 
+    private readonly record struct CacheKey(
+        PositionedClassDiagram Diagram,
+        FontFamily FontFamily,
+        double MemberFontSize,
+        double EdgeLabelFontSize,
+        FontFamily MemberFontFamily,
+        double RelationshipCornerRadius
+    );
+
+    private sealed class PreparedClassDiagram(
+        CacheKey key,
+        double[] classTypeWidths,
+        StreamGeometry?[] relationshipPaths,
+        Point?[] relationshipLabelCenters,
+        Point?[] fromCardinalityCenters,
+        Point?[] toCardinalityCenters)
+    {
+        public CacheKey Key { get; } = key;
+        public double[] ClassTypeWidths { get; } = classTypeWidths;
+        public StreamGeometry?[] RelationshipPaths { get; } = relationshipPaths;
+        public Point?[] RelationshipLabelCenters { get; } = relationshipLabelCenters;
+        public Point?[] FromCardinalityCenters { get; } = fromCardinalityCenters;
+        public Point?[] ToCardinalityCenters { get; } = toCardinalityCenters;
+    }
+
+    private PreparedClassDiagram? _preparedCache;
+
     /// <summary>
     /// Draws a positioned class diagram using this renderer part's current styled values.
     /// </summary>
     public void RenderDiagram(DrawingContext dc, MermaidPresenter presenter, PositionedClassDiagram diagram)
     {
         var style = CreateStyleSnapshot();
+        var prepared = GetOrPrepare(presenter, diagram, style);
+
         foreach (var ns in diagram.Namespaces)
         {
             dc.DrawRectangle(
@@ -133,19 +162,21 @@ public class ClassRenderer : MermaidRenderer
                 dc,
                 presenter,
                 ns.Name,
-                new Rect(ns.X + 8, ns.Y, ns.Width - 16, 28),
+                new Rect(ns.X + 8, ns.Y, Math.Max(0, ns.Width - 16), 28),
                 presenter.GroupHeaderFontSize,
                 presenter.Foreground,
                 FontWeight.SemiBold,
                 TextAlignment.Left);
         }
-        foreach (var relationship in diagram.Relationships)
+
+        for (var i = 0; i < diagram.Relationships.Count; i++)
         {
-            DrawRelationship(dc, presenter, style, relationship);
+            DrawRelationship(dc, presenter, style, diagram.Relationships[i], prepared.RelationshipPaths[i]);
         }
 
-        foreach (var cls in diagram.Classes)
+        for (var i = 0; i < diagram.Classes.Count; i++)
         {
+            var cls = diagram.Classes[i];
             if (cls.IsLollipopTarget)
             {
                 var center = new Point(cls.X + cls.Width / 2, cls.Y + 8);
@@ -154,25 +185,136 @@ public class ClassRenderer : MermaidRenderer
                     dc,
                     presenter,
                     cls.Label,
-                    new Rect(cls.X, cls.Y + 22, cls.Width, cls.Height - 22),
+                    new Rect(cls.X, cls.Y + 22, cls.Width, Math.Max(0, cls.Height - 22)),
                     presenter.NodeLabelFontSize,
                     presenter.Foreground);
             }
             else
             {
-                DrawClassBox(dc, presenter, style, cls);
+                DrawClassBox(dc, presenter, style, cls, prepared.ClassTypeWidths[i]);
             }
         }
 
-        foreach (var relationship in diagram.Relationships)
+        for (var i = 0; i < diagram.Relationships.Count; i++)
         {
-            DrawRelationshipLabels(dc, presenter, relationship);
+            DrawRelationshipLabels(
+                dc,
+                presenter,
+                diagram.Relationships[i],
+                prepared.RelationshipLabelCenters[i],
+                prepared.FromCardinalityCenters[i],
+                prepared.ToCardinalityCenters[i]);
         }
 
         foreach (var note in diagram.Notes)
         {
             DrawNote(dc, presenter, note);
         }
+    }
+
+    private PreparedClassDiagram GetOrPrepare(MermaidPresenter presenter, PositionedClassDiagram diagram, Style style)
+    {
+        var key = new CacheKey(
+            diagram,
+            presenter.FontFamily,
+            presenter.MemberFontSize,
+            presenter.EdgeLabelFontSize,
+            style.MemberFontFamily,
+            style.RelationshipCornerRadius);
+        if (_preparedCache is { } cached && cached.Key == key)
+        {
+            return cached;
+        }
+
+        var typeWidths = new double[diagram.Classes.Count];
+        for (var i = 0; i < diagram.Classes.Count; i++)
+        {
+            var cls = diagram.Classes[i];
+            var maxW = 0.0;
+            foreach (var attr in cls.Attributes)
+            {
+                if (!string.IsNullOrEmpty(attr.Type))
+                {
+                    maxW = Math.Max(
+                        maxW,
+                        MermaidTextRenderer.MeasureText(presenter, attr.Type, presenter.MemberFontSize, fontFamily: style.MemberFontFamily).Width);
+                }
+            }
+
+            foreach (var method in cls.Methods)
+            {
+                if (!string.IsNullOrEmpty(method.Type))
+                {
+                    maxW = Math.Max(
+                        maxW,
+                        MermaidTextRenderer.MeasureText(presenter, method.Type, presenter.MemberFontSize, fontFamily: style.MemberFontFamily).Width);
+                }
+            }
+
+            typeWidths[i] = maxW;
+        }
+
+        var paths = new StreamGeometry?[diagram.Relationships.Count];
+        var labelCenters = new Point?[diagram.Relationships.Count];
+        var fromCardCenters = new Point?[diagram.Relationships.Count];
+        var toCardCenters = new Point?[diagram.Relationships.Count];
+
+        var obstacles = new List<Rect>(diagram.Classes.Count + diagram.Relationships.Count * 2);
+        foreach (var cls in diagram.Classes)
+        {
+            obstacles.Add(new Rect(cls.X, cls.Y, cls.Width, cls.Height));
+        }
+
+        for (var i = 0; i < diagram.Relationships.Count; i++)
+        {
+            var rel = diagram.Relationships[i];
+            if (rel.Points.Count < 2)
+            {
+                continue;
+            }
+
+            paths[i] = MermaidDrawingHelpers.CreateRoundedPath(rel.Points, style.RelationshipCornerRadius);
+
+            if (rel.Label is { Length: > 0 } label)
+            {
+                var measured = MermaidTextRenderer.MeasureText(presenter, label, presenter.EdgeLabelFontSize);
+                var boxSize = new Size(measured.Width + 12, measured.Height + 6);
+                var anchor = rel.LabelPosition is { } lp
+                    ? new Point(lp.X, lp.Y)
+                    : ToAvalonia(MermaidDrawingHelpers.Midpoint(rel.Points));
+                var placed = MermaidLabelPlacement.Place(boxSize, anchor, obstacles);
+                obstacles.Add(placed);
+                labelCenters[i] = placed.Center;
+            }
+
+            if (rel.FromCardinality is { Length: > 0 } fromCard)
+            {
+                var p = rel.Points[0];
+                var next = rel.Points[1];
+                var offset = CardinalityOffset(p, next);
+                var anchor = new Point(p.X + offset.X, p.Y + offset.Y);
+                var measured = MermaidTextRenderer.MeasureText(presenter, fromCard, presenter.EdgeLabelFontSize);
+                var placed = MermaidLabelPlacement.Place(measured, anchor, obstacles);
+                obstacles.Add(placed);
+                fromCardCenters[i] = placed.Center;
+            }
+
+            if (rel.ToCardinality is { Length: > 0 } toCard)
+            {
+                var p = rel.Points[^1];
+                var prev = rel.Points[^2];
+                var offset = CardinalityOffset(p, prev);
+                var anchor = new Point(p.X + offset.X, p.Y + offset.Y);
+                var measured = MermaidTextRenderer.MeasureText(presenter, toCard, presenter.EdgeLabelFontSize);
+                var placed = MermaidLabelPlacement.Place(measured, anchor, obstacles);
+                obstacles.Add(placed);
+                toCardCenters[i] = placed.Center;
+            }
+        }
+
+        var prepared = new PreparedClassDiagram(key, typeWidths, paths, labelCenters, fromCardCenters, toCardCenters);
+        _preparedCache = prepared;
+        return prepared;
     }
 
     private Style CreateStyleSnapshot() =>
@@ -184,7 +326,7 @@ public class ClassRenderer : MermaidRenderer
             MemberFontFamily,
             BoxCornerRadius);
 
-    private static void DrawClassBox(DrawingContext dc, MermaidPresenter presenter, Style style, PositionedClassNode cls)
+    private static void DrawClassBox(DrawingContext dc, MermaidPresenter presenter, Style style, PositionedClassNode cls, double typeWidth)
     {
         var rect = new Rect(cls.X, cls.Y, cls.Width, cls.Height);
         dc.DrawRectangle(presenter.NodeFill, presenter.NodePen, rect, style.BoxCornerRadius, style.BoxCornerRadius);
@@ -228,21 +370,14 @@ public class ClassRenderer : MermaidRenderer
             centerVertically: true,
             FontWeight.Bold);
 
+        if (cls.Attributes.Count == 0 && cls.Methods.Count == 0 && cls.HeaderHeight >= cls.Height - 0.5)
+        {
+            return;
+        }
+
         var attrTop = cls.Y + cls.HeaderHeight;
         DrawSeparator(dc, presenter, cls.X, attrTop, cls.X + cls.Width);
 
-        var typeWidth = 0.0;
-        foreach (var member in cls.Attributes.Concat(cls.Methods))
-        {
-            var text = MermaidTextRenderer.CreateFormattedText(
-                presenter,
-                member.Type ?? string.Empty,
-                presenter.MemberFontSize,
-                presenter.SecondaryForeground,
-                TextAlignment.Left);
-            text.SetFontFamily(style.MemberFontFamily);
-            typeWidth = Math.Max(typeWidth, text.Width);
-        }
         var rowHeight = cls.Attributes.Count == 0 ? 0 : Math.Min(style.MemberRowHeight, cls.AttrHeight / cls.Attributes.Count);
         for (var i = 0; i < cls.Attributes.Count; i++)
         {
@@ -342,15 +477,26 @@ public class ClassRenderer : MermaidRenderer
             fontFamily: style.MemberFontFamily);
     }
 
-    private static void DrawRelationship(DrawingContext dc, MermaidPresenter presenter, Style style, PositionedClassRelationship relationship)
+    private static void DrawRelationship(
+        DrawingContext dc,
+        MermaidPresenter presenter,
+        Style style,
+        PositionedClassRelationship relationship,
+        StreamGeometry? path)
     {
         if (relationship.Points.Count < 2)
         {
             return;
         }
 
-        var pen = relationship.Type is ClassRelationType.Dependency or ClassRelationType.Realization ? presenter.DottedLinePen : presenter.LinePen;
-        MermaidDrawingHelpers.DrawRoundedPath(dc, relationship.Points, pen, style.RelationshipCornerRadius);
+        var pen = relationship.Type is ClassRelationType.Dependency or ClassRelationType.Realization or ClassRelationType.DashedLink
+            ? presenter.DottedLinePen
+            : presenter.LinePen;
+
+        if (pen is not null && path is not null)
+        {
+            dc.DrawGeometry(null, pen, path);
+        }
 
         DrawRelationshipMarker(dc, presenter, style, relationship);
     }
@@ -367,58 +513,38 @@ public class ClassRenderer : MermaidRenderer
         var adjacent = markerAtFrom ? relationship.Points[1] : relationship.Points[^2];
         var from = new Point(adjacent.X, adjacent.Y);
         var to = new Point(endpoint.X, endpoint.Y);
-        var background = presenter.BackgroundBrush ?? presenter.EdgeLabelBackground;
+        var surfaceFill = MermaidPaintCache.ResolveOpaqueSurfaceBrush(presenter);
 
         switch (relationship.Type)
         {
             case ClassRelationType.Inheritance:
             case ClassRelationType.Realization:
-                DrawTriangleMarker(dc, background, presenter.LinePen, from, to, style.MarkerSize);
+                MermaidDrawingHelpers.DrawTriangleMarker(dc, surfaceFill, presenter.LinePen, from, to, style.MarkerSize);
                 break;
             case ClassRelationType.Composition:
                 MermaidDrawingHelpers.DrawDiamondMarker(dc, presenter.ArrowFill, presenter.LinePen, from, to, style.MarkerSize);
                 break;
             case ClassRelationType.Aggregation:
-                MermaidDrawingHelpers.DrawDiamondMarker(dc, background, presenter.LinePen, from, to, style.MarkerSize);
+                MermaidDrawingHelpers.DrawDiamondMarker(dc, surfaceFill, presenter.LinePen, from, to, style.MarkerSize);
                 break;
             case ClassRelationType.Association:
             case ClassRelationType.Dependency:
                 MermaidDrawingHelpers.DrawArrowHead(dc, null, presenter.LinePen, from, to, style.MarkerSize, filled: false);
                 break;
+            case ClassRelationType.Link:
+            case ClassRelationType.DashedLink:
             case ClassRelationType.Lollipop:
-                // Mermaider positions the interface as a separate circular node, so the edge needs no marker.
                 break;
         }
     }
 
-    private static void DrawTriangleMarker(DrawingContext dc, IBrush? fill, IPen? stroke, Point from, Point to, double size)
-    {
-        var dx = to.X - from.X;
-        var dy = to.Y - from.Y;
-        var length = Math.Sqrt(dx * dx + dy * dy);
-        if (length <= 0.001)
-        {
-            return;
-        }
-
-        var ux = dx / length;
-        var uy = dy / length;
-        var px = -uy;
-        var py = ux;
-        var backX = to.X - ux * size;
-        var backY = to.Y - uy * size;
-        var half = size / 2;
-
-        MermaidDrawingHelpers.DrawPolygon(
-            dc,
-            fill,
-            stroke,
-            to,
-            new Point(backX + px * half, backY + py * half),
-            new Point(backX - px * half, backY - py * half));
-    }
-
-    private static void DrawRelationshipLabels(DrawingContext dc, MermaidPresenter presenter, PositionedClassRelationship relationship)
+    private static void DrawRelationshipLabels(
+        DrawingContext dc,
+        MermaidPresenter presenter,
+        PositionedClassRelationship relationship,
+        Point? cachedLabelCenter,
+        Point? cachedFromCard,
+        Point? cachedToCard)
     {
         if (relationship.Points.Count < 2)
         {
@@ -427,34 +553,32 @@ public class ClassRenderer : MermaidRenderer
 
         if (relationship.Label is { Length: > 0 } label)
         {
-            var pos = relationship.LabelPosition ?? MermaidDrawingHelpers.Midpoint(relationship.Points);
-            MermaidTextRenderer.DrawInlineText(
+            var pos = cachedLabelCenter ?? (relationship.LabelPosition is { } lp
+                ? new Point(lp.X, lp.Y)
+                : ToAvalonia(MermaidDrawingHelpers.Midpoint(relationship.Points)));
+            MermaidTextRenderer.DrawTextWithBackground(
                 dc,
                 presenter,
                 label,
                 isMarkdown: false,
                 pos.X,
-                pos.Y - 8,
+                pos.Y,
                 presenter.EdgeLabelFontSize,
                 presenter.SecondaryForeground,
-                TextAlignment.Center,
-                centerVertically: true);
+                presenter.EdgeLabelBackground,
+                presenter.EdgeLabelPen,
+                padding: 6,
+                radius: 8);
         }
 
-        if (relationship.FromCardinality is { Length: > 0 } fromCardinality)
+        if (relationship.FromCardinality is { Length: > 0 } fromCardinality && cachedFromCard is { } fromPos)
         {
-            var p = relationship.Points[0];
-            var next = relationship.Points[1];
-            var offset = CardinalityOffset(p, next);
-            DrawCardinality(dc, presenter, fromCardinality, p.X + offset.X, p.Y + offset.Y);
+            DrawCardinality(dc, presenter, fromCardinality, fromPos.X, fromPos.Y);
         }
 
-        if (relationship.ToCardinality is { Length: > 0 } toCardinality)
+        if (relationship.ToCardinality is { Length: > 0 } toCardinality && cachedToCard is { } toPos)
         {
-            var p = relationship.Points[^1];
-            var prev = relationship.Points[^2];
-            var offset = CardinalityOffset(p, prev);
-            DrawCardinality(dc, presenter, toCardinality, p.X + offset.X, p.Y + offset.Y);
+            DrawCardinality(dc, presenter, toCardinality, toPos.X, toPos.Y);
         }
     }
 
@@ -479,6 +603,8 @@ public class ClassRenderer : MermaidRenderer
         var dy = to.Y - from.Y;
         return Math.Abs(dx) > Math.Abs(dy) ? (dx > 0 ? 14 : -14, -10) : (-14, dy > 0 ? 14 : -14);
     }
+
+    private static Point ToAvalonia(Mermaider.Models.Point point) => new(point.X, point.Y);
 
     private static void DrawNote(DrawingContext dc, MermaidPresenter presenter, PositionedGraphNote note)
     {

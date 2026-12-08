@@ -1,6 +1,7 @@
 using System.Globalization;
 using Avalonia;
 using Avalonia.Media;
+using Mermaider.Text;
 
 namespace LiveMarkdown.Avalonia;
 
@@ -62,6 +63,57 @@ internal static class MermaidTextRenderer
     }
 
     /// <summary>
+    /// Measures text using Avalonia's native text layout when a platform text engine is initialized,
+    /// falling back to CJK-aware <see cref="TextMetrics"/> in platform-less unit tests.
+    /// </summary>
+    public static Size MeasureText(
+        MermaidPresenter? presenter,
+        string text,
+        double fontSize,
+        FontWeight fontWeight = default,
+        FontFamily? fontFamily = null,
+        double maxWidth = double.PositiveInfinity)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return new Size(0, fontSize * TextMetrics.LineHeightRatio);
+        }
+
+        if (presenter is not null)
+        {
+            try
+            {
+                var ft = CreateFormattedText(presenter, text, fontSize, presenter.Foreground, TextAlignment.Left, fontWeight);
+                if (fontFamily is not null)
+                {
+                    ft.SetFontFamily(fontFamily);
+                }
+
+                if (double.IsFinite(maxWidth) && maxWidth > 0)
+                {
+                    ft.MaxTextWidth = maxWidth;
+                }
+
+                return new Size(ft.Width, ft.Height);
+            }
+            catch (Exception)
+            {
+                // Platform font manager may not be initialized in non-headless unit tests.
+            }
+        }
+
+        var weightInt = fontWeight == default ? 400 : (int)fontWeight;
+        var metrics = TextMetrics.MeasureMultiline(text.AsSpan(), fontSize, weightInt);
+        if (!double.IsFinite(maxWidth) || maxWidth <= 0 || metrics.Width <= maxWidth)
+        {
+            return new Size(metrics.Width, metrics.Height);
+        }
+
+        var estimatedLines = Math.Max(1, (int)Math.Ceiling(metrics.Width / maxWidth));
+        return new Size(maxWidth, estimatedLines * metrics.LineHeight);
+    }
+
+    /// <summary>
     /// Draws plain text at a Mermaid layout point using the helper's placement convention.
     /// </summary>
     /// <remarks>
@@ -83,6 +135,88 @@ internal static class MermaidTextRenderer
     {
         var ft = CreateFormattedText(presenter, text, fontSize, brush, alignment, fontWeight);
         DrawFormattedText(dc, ft, x, y, alignment, centerVertically);
+    }
+
+    /// <summary>
+    /// Draws text wrapped within <paramref name="maxWidth"/>, centered or aligned around (<paramref name="x"/>, <paramref name="y"/>).
+    /// </summary>
+    public static void DrawWrappedText(
+        DrawingContext dc,
+        MermaidPresenter presenter,
+        string text,
+        double x,
+        double y,
+        double maxWidth,
+        double fontSize,
+        IBrush? brush,
+        TextAlignment alignment = TextAlignment.Center,
+        bool centerVertically = true,
+        FontWeight fontWeight = default,
+        FontFamily? fontFamily = null,
+        double maxHeight = double.PositiveInfinity)
+    {
+        if (string.IsNullOrEmpty(text) || maxWidth <= 0)
+        {
+            return;
+        }
+
+        var ft = CreateFormattedText(presenter, text, fontSize, brush, alignment, fontWeight);
+        if (fontFamily is not null)
+        {
+            ft.SetFontFamily(fontFamily);
+        }
+
+        ft.MaxTextWidth = maxWidth;
+        if (double.IsFinite(maxHeight) && maxHeight > 0)
+        {
+            ft.MaxTextHeight = maxHeight;
+            ft.Trimming = TextTrimming.CharacterEllipsis;
+        }
+
+        DrawFormattedText(dc, ft, x, y, alignment, centerVertically);
+    }
+
+    /// <summary>
+    /// Draws text over a soft rounded halo pill so labels remain legible over ribbons and edges.
+    /// </summary>
+    public static void DrawHaloText(
+        DrawingContext dc,
+        MermaidPresenter presenter,
+        string text,
+        double x,
+        double y,
+        double fontSize,
+        IBrush? textBrush,
+        TextAlignment alignment = TextAlignment.Left,
+        bool centerVertically = true,
+        FontWeight fontWeight = default,
+        double paddingX = 4,
+        double paddingY = 2)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return;
+        }
+
+        var ft = CreateFormattedText(presenter, text, fontSize, textBrush, alignment, fontWeight);
+        var originY = centerVertically ? y - ft.Height / 2 : y - ft.Height;
+        var originX = alignment switch
+        {
+            TextAlignment.Center => x - ft.Width / 2,
+            TextAlignment.Right => x - ft.Width,
+            _ => x
+        };
+
+        var surface = MermaidPaintCache.ResolveOpaqueSurfaceBrush(presenter);
+        var bgColor = MermaidPaintCache.WithAlpha(MermaidPaintCache.GetBrushColor(surface, Colors.White), 0xD8);
+        var bgRect = new Rect(
+            originX - paddingX,
+            originY - paddingY,
+            ft.Width + paddingX * 2,
+            ft.Height + paddingY * 2);
+
+        dc.DrawRectangle(MermaidPaintCache.GetBrush(bgColor), null, bgRect, 4, 4);
+        dc.DrawText(ft, new Point(originX, originY));
     }
 
     /// <summary>
@@ -175,9 +309,15 @@ internal static class MermaidTextRenderer
         IBrush? brush,
         TextAlignment alignment,
         bool centerVertically = false,
-        FontWeight fontWeight = default)
+        FontWeight fontWeight = default,
+        double maxWidth = double.PositiveInfinity)
     {
         var ft = CreateFormattedText(presenter, layout, fontSize, brush, alignment, fontWeight);
+        if (double.IsFinite(maxWidth) && maxWidth > 0 && ft.Width > maxWidth)
+        {
+            ft.MaxTextWidth = maxWidth;
+        }
+
         DrawFormattedText(dc, ft, x, y, alignment, centerVertically);
     }
 

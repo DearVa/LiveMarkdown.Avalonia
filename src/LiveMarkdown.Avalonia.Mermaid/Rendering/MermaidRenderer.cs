@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Media;
 
 namespace LiveMarkdown.Avalonia;
 
@@ -70,4 +71,64 @@ public abstract class MermaidRenderer : StyledElement
     /// for future properties that change the presenter's reported desired size.
     /// </remarks>
     protected virtual bool ShouldInvalidatePresenterMeasure(AvaloniaProperty property) => false;
+
+    /// <summary>
+    /// Resolves the active categorical palette from a renderer-specific override, the owning presenter's <see cref="MermaidPresenter.DataPalette"/>, or the default fallback palette.
+    /// </summary>
+    protected IReadOnlyList<Color> ResolvePalette(
+        MermaidPresenter? presenter,
+        AvaloniaProperty localPaletteProperty,
+        IReadOnlyList<Color>? localPalette)
+    {
+        if (IsSet(localPaletteProperty) && localPalette is { Count: > 0 })
+        {
+            return localPalette;
+        }
+
+        if (presenter?.DataPalette is { Count: > 0 } globalPalette)
+        {
+            return globalPalette;
+        }
+
+        return localPalette is { Count: > 0 } ? localPalette : MermaidPaintCache.DefaultDataPalette;
+    }
+
+    /// <summary>
+    /// Resolves a semantic color from an optional renderer-local brush override, the owning presenter's semantic brush, and a static fallback color.
+    /// </summary>
+    protected static Color ResolveSemanticColor(IBrush? localOverride, IBrush? presenterBrush, Color fallback)
+    {
+        if (localOverride is not null)
+        {
+            return MermaidPaintCache.GetBrushColor(localOverride, fallback);
+        }
+
+        if (presenterBrush is not null)
+        {
+            return MermaidPaintCache.GetBrushColor(presenterBrush, fallback);
+        }
+
+        return fallback;
+    }
+
+    /// <summary>
+    /// Resolves a renderer font size, honoring explicit per-renderer overrides and otherwise scaling proportionally with <see cref="MermaidPresenter.FontSize"/> relative to 14 px.
+    /// </summary>
+    protected double ResolveFontSize(MermaidPresenter? presenter, AvaloniaProperty localFontSizeProperty, double localValue)
+    {
+        var baseValue = double.IsFinite(localValue) && localValue > 0 ? localValue : 12.0;
+        if (IsSet(localFontSizeProperty))
+        {
+            return baseValue;
+        }
+
+        if (presenter is not null &&
+            double.IsFinite(presenter.FontSize) &&
+            presenter.FontSize > 0)
+        {
+            return Math.Max(6.0, baseValue * (presenter.FontSize / 14.0));
+        }
+
+        return baseValue;
+    }
 }

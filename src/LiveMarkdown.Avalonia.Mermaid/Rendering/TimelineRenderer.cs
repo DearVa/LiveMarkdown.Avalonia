@@ -15,11 +15,7 @@ namespace LiveMarkdown.Avalonia;
 /// </remarks>
 public class TimelineRenderer : MermaidRenderer
 {
-    private static readonly IReadOnlyList<Color> DefaultSectionPalette =
-    [
-        Color.Parse("#4e79a7"), Color.Parse("#f28e2b"), Color.Parse("#e15759"), Color.Parse("#76b7b2"),
-        Color.Parse("#59a14f"), Color.Parse("#edc948"), Color.Parse("#b07aa1"), Color.Parse("#ff9da7")
-    ];
+    private static readonly IReadOnlyList<Color> DefaultSectionPalette = MermaidPaintCache.DefaultDataPalette;
 
     // Mermaider's SVG renderer returns a small empty canvas when a timeline has no periods.
     private const double EmptyFallbackWidth = 200;
@@ -451,10 +447,23 @@ public class TimelineRenderer : MermaidRenderer
         IReadOnlyList<Color> SectionPalette
     );
 
+    private readonly record struct TimelineLayoutMetrics(
+        bool HasTitle,
+        int TotalPeriods,
+        double AxisTop,
+        double Width,
+        double Height,
+        double BoxHeight
+    );
+
     /// <summary>
     /// Calculates the desired size for the diagram using this renderer part's current styled values.
     /// </summary>
-    public Size MeasureDiagram(TimelineDiagram diagram) => Measure(diagram, CreateStyleSnapshot());
+    public Size MeasureDiagram(TimelineDiagram diagram)
+    {
+        var metrics = CreateLayoutMetrics(Owner, diagram, CreateStyleSnapshot());
+        return new Size(metrics.Width, metrics.Height);
+    }
 
     /// <summary>
     /// Draws a timeline diagram using this renderer part's current styled values.
@@ -462,16 +471,15 @@ public class TimelineRenderer : MermaidRenderer
     public void RenderDiagram(DrawingContext dc, MermaidPresenter presenter, TimelineDiagram diagram)
     {
         var style = CreateStyleSnapshot();
-        var metrics = CreateLayoutMetrics(diagram, style);
-        var totalPeriods = diagram.Sections.Sum(static section => section.Periods.Count);
+        var metrics = CreateLayoutMetrics(presenter, diagram, style);
 
-        if (totalPeriods == 0)
+        if (metrics.TotalPeriods == 0)
         {
             return;
         }
 
         var lineStartX = style.LeftPadding + style.PeriodWidth / 2 - style.AxisExtension;
-        var lineEndX = style.LeftPadding + (totalPeriods - 1) * (style.PeriodWidth + style.PeriodGap) + style.PeriodWidth / 2 + style.AxisExtension;
+        var lineEndX = style.LeftPadding + (metrics.TotalPeriods - 1) * (style.PeriodWidth + style.PeriodGap) + style.PeriodWidth / 2 + style.AxisExtension;
         if (presenter.LinePen is { } linePen)
         {
             dc.DrawLine(linePen, new Point(lineStartX, metrics.AxisTop), new Point(lineEndX, metrics.AxisTop));
@@ -493,12 +501,13 @@ public class TimelineRenderer : MermaidRenderer
 
         var periodIndex = 0;
         var sectionColorIndex = 0;
+        var markerStroke = MermaidPaintCache.GetPen(presenter.BackgroundBrush ?? Brushes.Transparent, MarkerStrokeThickness);
 
         foreach (var section in diagram.Sections)
         {
             var sectionStartX = style.LeftPadding + periodIndex * (style.PeriodWidth + style.PeriodGap);
             var sectionWidth = section.Periods.Count * (style.PeriodWidth + style.PeriodGap) - style.PeriodGap;
-            var color = GetPaletteColor(style.SectionPalette, sectionColorIndex);
+            var color = MermaidPaintCache.GetPaletteColor(style.SectionPalette, sectionColorIndex);
 
             if (section is { Name.Length: > 0, Periods.Count: > 0 })
             {
@@ -508,7 +517,7 @@ public class TimelineRenderer : MermaidRenderer
             foreach (var period in section.Periods)
             {
                 var cx = style.LeftPadding + periodIndex * (style.PeriodWidth + style.PeriodGap) + style.PeriodWidth / 2;
-                DrawPeriod(dc, presenter, style, period, color, cx, metrics.AxisTop);
+                DrawPeriod(dc, presenter, style, period, color, markerStroke, cx, metrics.AxisTop, metrics.BoxHeight);
                 periodIndex++;
             }
 
@@ -522,21 +531,24 @@ public class TimelineRenderer : MermaidRenderer
         return property.Name is nameof(PeriodWidth) or nameof(PeriodGap) or nameof(EventBoxHeight) or nameof(EventGap) or nameof(TimelineY) or
             nameof(TitleOffset) or nameof(LeftPadding) or nameof(RightPadding) or nameof(SectionPaddingY) or nameof(AxisBottomPadding) or
             nameof(EventAreaBottomPadding) or nameof(SectionBottomExtension) or nameof(EventFontSize) or nameof(PeriodFontSize) or
-            nameof(SectionFontSize) or nameof(SectionLabelOffset) or nameof(PeriodLabelOffset);
+            nameof(SectionFontSize) or nameof(SectionLabelOffset) or nameof(PeriodLabelOffset) or nameof(TitleY) or nameof(TitleFontSize);
     }
 
-    private static Size Measure(TimelineDiagram diagram, Style style)
-    {
-        var metrics = CreateLayoutMetrics(diagram, style);
-        return new Size(metrics.Width, metrics.Height);
-    }
-
-    private static TimelineLayoutMetrics CreateLayoutMetrics(TimelineDiagram diagram, Style style)
+    private static TimelineLayoutMetrics CreateLayoutMetrics(MermaidPresenter? presenter, TimelineDiagram diagram, Style style)
     {
         var totalPeriods = 0;
         var maxEvents = 0;
+        var hasSections = false;
+        var boxInnerWidth = Math.Max(20, style.PeriodWidth - style.EventHorizontalInset * 2 - 8);
+        var boxHeight = style.EventBoxHeight;
+
         foreach (var section in diagram.Sections)
         {
+            if (section.Name is { Length: > 0 } && section.Periods.Count > 0)
+            {
+                hasSections = true;
+            }
+
             totalPeriods += section.Periods.Count;
             foreach (var period in section.Periods)
             {
@@ -544,21 +556,31 @@ public class TimelineRenderer : MermaidRenderer
                 {
                     maxEvents = period.Events.Count;
                 }
+
+                foreach (var evt in period.Events)
+                {
+                    var measured = MermaidTextRenderer.MeasureText(presenter, evt, style.EventFontSize, maxWidth: boxInnerWidth);
+                    boxHeight = Math.Max(boxHeight, Math.Ceiling(measured.Height + 8));
+                }
             }
         }
 
         if (totalPeriods == 0)
         {
-            return new TimelineLayoutMetrics(false, 0, EmptyFallbackWidth, EmptyFallbackHeight);
+            return new TimelineLayoutMetrics(false, 0, 0, EmptyFallbackWidth, EmptyFallbackHeight, boxHeight);
         }
 
         var hasTitle = diagram.Title is { Length: > 0 };
         var titleOffset = hasTitle ? style.TitleOffset : 0;
-        var axisTop = titleOffset + style.TimelineY;
+        var minSectionClearance = (hasTitle ? style.TitleY + 14 : 12) +
+                                  style.PeriodLabelOffset +
+                                  style.PeriodFontSize * 1.5 +
+                                  (hasSections ? style.SectionLabelOffset + style.SectionFontSize + 8 : 0);
+        var axisTop = Math.Max(titleOffset + style.TimelineY, minSectionClearance);
         var width = style.LeftPadding + totalPeriods * (style.PeriodWidth + style.PeriodGap) + style.RightPadding;
-        var eventAreaHeight = maxEvents * (style.EventBoxHeight + style.EventGap) + style.EventAreaBottomPadding;
+        var eventAreaHeight = maxEvents * (boxHeight + style.EventGap) + style.EventAreaBottomPadding;
         var height = axisTop + style.AxisBottomPadding + eventAreaHeight + style.SectionPaddingY + Math.Max(0, style.SectionBottomExtension);
-        return new TimelineLayoutMetrics(hasTitle, axisTop, width, height);
+        return new TimelineLayoutMetrics(hasTitle, totalPeriods, axisTop, width, height, boxHeight);
     }
 
     private Style CreateStyleSnapshot() =>
@@ -584,11 +606,11 @@ public class TimelineRenderer : MermaidRenderer
             EventTopOffset,
             EventHorizontalInset,
             PeriodLabelOffset,
-            TitleFontSize,
-            PeriodFontSize,
-            EventFontSize,
-            SectionFontSize,
-            SectionPalette);
+            ResolveFontSize(Owner, TitleFontSizeProperty, TitleFontSize),
+            ResolveFontSize(Owner, PeriodFontSizeProperty, PeriodFontSize),
+            ResolveFontSize(Owner, EventFontSizeProperty, EventFontSize),
+            ResolveFontSize(Owner, SectionFontSizeProperty, SectionFontSize),
+            ResolvePalette(Owner, SectionPaletteProperty, SectionPalette));
 
     private static void DrawSection(
         DrawingContext dc,
@@ -604,7 +626,7 @@ public class TimelineRenderer : MermaidRenderer
         var labelY = axisTop - style.PeriodLabelOffset - style.PeriodFontSize * 1.5 - style.SectionLabelOffset;
         var top = Math.Min(axisTop - style.SectionTopOffset, labelY - style.SectionFontSize);
         dc.DrawRectangle(
-            new SolidColorBrush(WithAlpha(color, SectionFillAlpha)),
+            MermaidPaintCache.GetBrush(color, SectionFillAlpha),
             null,
             new Rect(
                 sectionStartX - style.SectionPaddingX,
@@ -621,7 +643,7 @@ public class TimelineRenderer : MermaidRenderer
             sectionStartX + sectionWidth / 2,
             labelY,
             style.SectionFontSize,
-            new SolidColorBrush(color),
+            MermaidPaintCache.GetBrush(color),
             TextAlignment.Center,
             centerVertically: true,
             FontWeight.SemiBold);
@@ -633,12 +655,14 @@ public class TimelineRenderer : MermaidRenderer
         Style style,
         TimelinePeriod period,
         Color color,
+        IPen? markerStroke,
         double cx,
-        double axisTop)
+        double axisTop,
+        double boxHeight)
     {
         dc.DrawEllipse(
-            new SolidColorBrush(color),
-            new Pen(presenter.BackgroundBrush ?? Brushes.Transparent, MarkerStrokeThickness),
+            MermaidPaintCache.GetBrush(color),
+            markerStroke,
             new Point(cx, axisTop),
             style.MarkerRadius,
             style.MarkerRadius);
@@ -657,14 +681,15 @@ public class TimelineRenderer : MermaidRenderer
             FontWeight.SemiBold);
 
         var eventY = axisTop + style.EventTopOffset;
+        var eventFill = MermaidPaintCache.GetBrush(color, EventFillAlpha);
         foreach (var evt in period.Events)
         {
             var boxX = cx - style.PeriodWidth / 2 + style.EventHorizontalInset;
             var boxWidth = style.PeriodWidth - style.EventHorizontalInset * 2;
             dc.DrawRectangle(
-                new SolidColorBrush(WithAlpha(color, EventFillAlpha)),
+                eventFill,
                 null,
-                new Rect(boxX, eventY, boxWidth, style.EventBoxHeight),
+                new Rect(boxX, eventY, boxWidth, boxHeight),
                 EventBoxCornerRadius,
                 EventBoxCornerRadius);
 
@@ -672,19 +697,11 @@ public class TimelineRenderer : MermaidRenderer
                 dc,
                 presenter,
                 evt,
-                new Rect(boxX + 4, eventY + 2, Math.Max(0, boxWidth - 8), Math.Max(0, style.EventBoxHeight - 4)),
+                new Rect(boxX + 4, eventY + 2, Math.Max(0, boxWidth - 8), Math.Max(0, boxHeight - 4)),
                 style.EventFontSize,
                 presenter.Foreground);
 
-            eventY += style.EventBoxHeight + style.EventGap;
+            eventY += boxHeight + style.EventGap;
         }
     }
-
-    private static Color GetPaletteColor(IReadOnlyList<Color> palette, int index) =>
-        palette.Count > 0 ? palette[index % palette.Count] : DefaultSectionPalette[index % DefaultSectionPalette.Count];
-
-    private static Color WithAlpha(Color color, byte alpha) =>
-        Color.FromArgb(alpha, color.R, color.G, color.B);
-
-    private readonly record struct TimelineLayoutMetrics(bool HasTitle, double AxisTop, double Width, double Height);
 }

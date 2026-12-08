@@ -248,6 +248,19 @@ public class PanAndZoom : ContentControl
             _contentSize = SanitizeSize(measured);
         }
 
+        if (FitToViewport &&
+            double.IsFinite(availableSize.Width) &&
+            _contentSize.Width > availableSize.Width &&
+            _contentSize.Width > 0)
+        {
+            var fitScale = ClampScale(availableSize.Width / _contentSize.Width);
+            var fittedHeight = _contentSize.Height * fitScale;
+            var height = double.IsFinite(availableSize.Height)
+                ? Math.Min(fittedHeight, availableSize.Height)
+                : fittedHeight;
+            return new Size(availableSize.Width, height);
+        }
+
         return CalculateViewportSize(_contentSize, availableSize);
     }
 
@@ -339,6 +352,18 @@ public class PanAndZoom : ContentControl
     {
         base.OnPointerCaptureLost(e);
         ReleasePointer(e.Pointer);
+    }
+
+    /// <inheritdoc/>
+    protected override void OnDoubleTapped(TappedEventArgs e)
+    {
+        base.OnDoubleTapped(e);
+
+        if (_hasUserView)
+        {
+            ResetView();
+            e.Handled = true;
+        }
     }
 
     /// <inheritdoc/>

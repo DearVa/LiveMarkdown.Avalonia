@@ -259,6 +259,10 @@ public class ErRenderer : MermaidRenderer
         double EdgeLabelCornerRadius
     );
 
+    private PositionedErDiagram? _cachedDiagram;
+    private double _cachedRadius = double.NaN;
+    private StreamGeometry?[]? _cachedPaths;
+
     /// <summary>
     /// Resolves native label bounds after Mermaider routes the relationships.
     /// </summary>
@@ -336,9 +340,10 @@ public class ErRenderer : MermaidRenderer
     internal void RenderDiagram(DrawingContext dc, MermaidPresenter presenter, PositionedErDiagram diagram)
     {
         var style = CreateStyleSnapshot();
-        foreach (var relationship in diagram.Relationships)
+        var paths = GetRelationshipPaths(diagram, style.RelationshipCornerRadius);
+        for (var i = 0; i < diagram.Relationships.Count; i++)
         {
-            DrawRelationshipLine(dc, presenter, style, relationship);
+            DrawRelationshipLine(dc, presenter, diagram.Relationships[i], paths[i]);
         }
 
         foreach (var entity in diagram.Entities)
@@ -355,6 +360,29 @@ public class ErRenderer : MermaidRenderer
         {
             DrawRelationshipLabel(dc, presenter, style, relationship);
         }
+    }
+
+    private StreamGeometry?[] GetRelationshipPaths(PositionedErDiagram diagram, double radius)
+    {
+        if (ReferenceEquals(_cachedDiagram, diagram) && Math.Abs(_cachedRadius - radius) < 0.001 && _cachedPaths is not null)
+        {
+            return _cachedPaths;
+        }
+
+        var paths = new StreamGeometry?[diagram.Relationships.Count];
+        for (var i = 0; i < diagram.Relationships.Count; i++)
+        {
+            var rel = diagram.Relationships[i];
+            if (rel.Points.Count >= 2)
+            {
+                paths[i] = MermaidDrawingHelpers.CreateRoundedPath(rel.Points, radius);
+            }
+        }
+
+        _cachedDiagram = diagram;
+        _cachedRadius = radius;
+        _cachedPaths = paths;
+        return paths;
     }
 
     private Style CreateStyleSnapshot() =>
@@ -381,6 +409,24 @@ public class ErRenderer : MermaidRenderer
     private static void DrawEntityBox(DrawingContext dc, MermaidPresenter presenter, Style style, PositionedErEntity entity)
     {
         var rect = new Rect(entity.X, entity.Y, entity.Width, entity.Height);
+        if (entity.Attributes.Count == 0)
+        {
+            dc.DrawRectangle(presenter.GroupHeaderFill, presenter.NodePen, rect, style.BoxCornerRadius, style.BoxCornerRadius);
+            MermaidTextRenderer.DrawInlineText(
+                dc,
+                presenter,
+                entity.Label,
+                isMarkdown: false,
+                entity.X + entity.Width / 2,
+                entity.Y + entity.Height / 2,
+                presenter.NodeLabelFontSize,
+                presenter.Foreground,
+                TextAlignment.Center,
+                centerVertically: true,
+                FontWeight.Bold);
+            return;
+        }
+
         dc.DrawRectangle(presenter.NodeFill, presenter.NodePen, rect, style.BoxCornerRadius, style.BoxCornerRadius);
         using (dc.PushClip(new RoundedRect(rect, style.BoxCornerRadius, style.BoxCornerRadius)))
         {
@@ -407,39 +453,11 @@ public class ErRenderer : MermaidRenderer
             dc.DrawLine(pen, new Point(entity.X, attrTop), new Point(entity.X + entity.Width, attrTop));
         }
 
-        if (entity.Attributes.Count == 0)
-        {
-            DrawEmptyAttributesPlaceholder(dc, presenter, entity, attrTop);
-            return;
-        }
-
         for (var i = 0; i < entity.Attributes.Count; i++)
         {
             var rowY = attrTop + i * entity.RowHeight + entity.RowHeight / 2;
             DrawAttribute(dc, presenter, style, entity.Attributes[i], entity.X, rowY, entity.Width);
         }
-    }
-
-    private static void DrawEmptyAttributesPlaceholder(
-        DrawingContext dc,
-        MermaidPresenter presenter,
-        PositionedErEntity entity,
-        double attrTop)
-    {
-        var text = MermaidTextRenderer.CreateFormattedText(
-            presenter,
-            "(no attributes)",
-            presenter.MemberFontSize,
-            presenter.SecondaryForeground,
-            TextAlignment.Center);
-        text.SetFontStyle(FontStyle.Italic);
-        MermaidTextRenderer.DrawFormattedText(
-            dc,
-            text,
-            entity.X + entity.Width / 2,
-            attrTop + entity.RowHeight / 2,
-            TextAlignment.Center,
-            centerVertically: true);
     }
 
     private static void DrawAttribute(
@@ -458,6 +476,10 @@ public class ErRenderer : MermaidRenderer
         }
 
         var typeX = boxX + style.AttributePaddingX + (keyWidth > 0 ? keyWidth + 6 : 0);
+        var availableWidth = Math.Max(16, (boxX + boxWidth - style.AttributePaddingX) - typeX - 8);
+        var typeMaxWidth = Math.Max(8, availableWidth * 0.45);
+        var nameMaxWidth = Math.Max(8, availableWidth - typeMaxWidth);
+
         var typeText = MermaidTextRenderer.CreateFormattedText(
             presenter,
             attribute.Type,
@@ -466,6 +488,11 @@ public class ErRenderer : MermaidRenderer
             TextAlignment.Left,
             FontWeight.Medium);
         typeText.SetFontFamily(style.AttributeFontFamily);
+        if (typeText.Width > typeMaxWidth)
+        {
+            typeText.MaxTextWidth = typeMaxWidth;
+            typeText.Trimming = TextTrimming.CharacterEllipsis;
+        }
         MermaidTextRenderer.DrawFormattedText(dc, typeText, typeX, y, TextAlignment.Left, centerVertically: true);
 
         var nameText = MermaidTextRenderer.CreateFormattedText(
@@ -476,6 +503,11 @@ public class ErRenderer : MermaidRenderer
             TextAlignment.Right,
             FontWeight.Medium);
         nameText.SetFontFamily(style.AttributeFontFamily);
+        if (nameText.Width > nameMaxWidth)
+        {
+            nameText.MaxTextWidth = nameMaxWidth;
+            nameText.Trimming = TextTrimming.CharacterEllipsis;
+        }
         MermaidTextRenderer.DrawFormattedText(
             dc,
             nameText,
@@ -509,15 +541,18 @@ public class ErRenderer : MermaidRenderer
         return width;
     }
 
-    private static void DrawRelationshipLine(DrawingContext dc, MermaidPresenter presenter, Style style, PositionedErRelationship relationship)
+    private static void DrawRelationshipLine(DrawingContext dc, MermaidPresenter presenter, PositionedErRelationship relationship, StreamGeometry? path)
     {
-        if (relationship.Points.Count < 2)
+        if (relationship.Points.Count < 2 || path is null)
         {
             return;
         }
 
         var pen = relationship.Identifying ? presenter.LinePen : presenter.DottedLinePen;
-        MermaidDrawingHelpers.DrawRoundedPath(dc, relationship.Points, pen, style.RelationshipCornerRadius);
+        if (pen is not null)
+        {
+            dc.DrawGeometry(null, pen, path);
+        }
     }
 
     private static void DrawRelationshipLabel(DrawingContext dc, MermaidPresenter presenter, Style style, PositionedErRelationship relationship)
@@ -614,7 +649,7 @@ public class ErRenderer : MermaidRenderer
             var circleOffset = hasCrowsFoot ? style.ZeroManyCircleOffset : style.ZeroOneCircleOffset;
             var circleCenter = new Point(point.X - ux * circleOffset, point.Y - uy * circleOffset);
             dc.DrawEllipse(
-                presenter.BackgroundBrush ?? presenter.EdgeLabelBackground,
+                MermaidPaintCache.ResolveOpaqueSurfaceBrush(presenter),
                 pen,
                 circleCenter,
                 style.CardinalityCircleRadius,

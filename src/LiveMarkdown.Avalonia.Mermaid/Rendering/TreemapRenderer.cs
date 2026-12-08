@@ -15,12 +15,7 @@ namespace LiveMarkdown.Avalonia;
 /// </remarks>
 public sealed class TreemapRenderer : MermaidRenderer
 {
-    private static readonly IReadOnlyList<Color> DefaultNodePalette =
-    [
-        Color.Parse("#4e79a7"), Color.Parse("#f28e2b"), Color.Parse("#e15759"), Color.Parse("#76b7b2"),
-        Color.Parse("#59a14f"), Color.Parse("#edc948"), Color.Parse("#b07aa1"), Color.Parse("#ff9da7"),
-        Color.Parse("#9c755f"), Color.Parse("#bab0ac")
-    ];
+    private static readonly IReadOnlyList<Color> DefaultNodePalette = MermaidPaintCache.DefaultDataPalette;
 
     // SVG-compatible thresholds: labels are suppressed in tiny rectangles where they become noise.
     private const double MinimumLabelWidth = 30;
@@ -148,6 +143,11 @@ public sealed class TreemapRenderer : MermaidRenderer
         IReadOnlyList<Color> NodePalette
     );
 
+    private readonly record struct CacheKey(TreemapDiagram Diagram, Style Style);
+
+    private CacheKey _cachedKey;
+    private List<TreeRect>? _cachedRects;
+
     /// <summary>
     /// Calculates the desired size for the diagram using this renderer part's current styled values.
     /// </summary>
@@ -168,11 +168,11 @@ public sealed class TreemapRenderer : MermaidRenderer
             return;
         }
 
-        var rects = new List<TreeRect>();
-        Squarify(diagram.Roots, 0, 0, style.ChartWidth, style.ChartHeight, rects, 0, style);
+        var rects = GetOrBuildRects(diagram, style);
+        var stroke = MermaidPaintCache.GetPen(presenter.BackgroundBrush ?? Brushes.Transparent, RectStrokeThickness);
         foreach (var rect in rects)
         {
-            DrawRect(dc, presenter, style, rect);
+            DrawRect(dc, presenter, style, stroke, rect);
         }
     }
 
@@ -180,8 +180,30 @@ public sealed class TreemapRenderer : MermaidRenderer
     protected override bool ShouldInvalidatePresenterMeasure(AvaloniaProperty property) =>
         property.Name is nameof(ChartWidth) or nameof(ChartHeight);
 
+    private List<TreeRect> GetOrBuildRects(TreemapDiagram diagram, Style style)
+    {
+        var key = new CacheKey(diagram, style);
+        if (_cachedRects is not null && _cachedKey == key)
+        {
+            return _cachedRects;
+        }
+
+        var rects = new List<TreeRect>();
+        Squarify(diagram.Roots, 0, 0, style.ChartWidth, style.ChartHeight, rects, 0, style);
+        _cachedKey = key;
+        _cachedRects = rects;
+        return rects;
+    }
+
     private Style CreateStyleSnapshot() =>
-        new(ChartWidth, ChartHeight, CellPadding, HeaderHeight, LabelFontSize, ValueFontSize, NodePalette);
+        new(
+            ChartWidth,
+            ChartHeight,
+            CellPadding,
+            HeaderHeight,
+            ResolveFontSize(Owner, LabelFontSizeProperty, LabelFontSize),
+            ResolveFontSize(Owner, ValueFontSizeProperty, ValueFontSize),
+            ResolvePalette(Owner, NodePaletteProperty, NodePalette));
 
     // Squarified rows follow Mermaider 0.16: add cells while the worst aspect ratio improves,
     // then consume a strip from the remaining area. Parent captions have their own header band.
@@ -201,6 +223,7 @@ public sealed class TreemapRenderer : MermaidRenderer
         {
             return;
         }
+
         var areas = sorted.Select(node => node.ComputedValue * width * height / total).ToArray();
         var index = 0;
         while (index < sorted.Count && width > 0 && height > 0)
@@ -211,11 +234,13 @@ public sealed class TreemapRenderer : MermaidRenderer
             {
                 end++;
             }
+
             var area = 0.0;
             for (var i = index; i < end; i++)
             {
                 area += areas[i];
             }
+
             var isColumn = width >= height;
             var thickness = area / (isColumn ? height : width);
             var cursor = isColumn ? y : x;
@@ -234,7 +259,7 @@ public sealed class TreemapRenderer : MermaidRenderer
                         bounds.Height,
                         node.Label,
                         node.ComputedValue,
-                        GetPaletteColor(style.NodePalette, rects.Count),
+                        MermaidPaintCache.GetPaletteColor(style.NodePalette, rects.Count),
                         depth,
                         hasChildren));
                 if (hasChildren)
@@ -250,8 +275,10 @@ public sealed class TreemapRenderer : MermaidRenderer
                         depth + 1,
                         style);
                 }
+
                 cursor += length;
             }
+
             if (isColumn)
             {
                 x += thickness;
@@ -262,6 +289,7 @@ public sealed class TreemapRenderer : MermaidRenderer
                 y += thickness;
                 height -= thickness;
             }
+
             index = end;
         }
     }
@@ -277,19 +305,20 @@ public sealed class TreemapRenderer : MermaidRenderer
             min = Math.Min(min, areas[i]);
             max = Math.Max(max, areas[i]);
         }
+
         var square = side * side;
         return Math.Max(square * max / (sum * sum), sum * sum / (square * min));
     }
 
-    private static void DrawRect(DrawingContext dc, MermaidPresenter presenter, Style style, TreeRect rect)
+    private static void DrawRect(DrawingContext dc, MermaidPresenter presenter, Style style, IPen? stroke, TreeRect rect)
     {
         if (rect.Width <= 0 || rect.Height <= 0)
         {
             return;
         }
 
-        var fill = new SolidColorBrush(WithAlpha(rect.Color, rect.Depth == 0 ? RootFillAlpha : ChildFillAlpha));
-        var stroke = new Pen(presenter.BackgroundBrush ?? Brushes.Transparent, RectStrokeThickness);
+        var alpha = rect.Depth == 0 ? RootFillAlpha : ChildFillAlpha;
+        var fill = MermaidPaintCache.GetBrush(rect.Color, alpha);
         var bounds = new Rect(rect.X, rect.Y, rect.Width, rect.Height);
 
         dc.DrawRectangle(fill, stroke, bounds, RectCornerRadius, RectCornerRadius);
@@ -306,30 +335,30 @@ public sealed class TreemapRenderer : MermaidRenderer
         {
             labelHeight = Math.Min(labelHeight, rect.Height - style.ValueFontSize * 1.5 - 4);
         }
+
+        var textBrush = MermaidPaintCache.GetContrastForeground(rect.Color);
         MermaidTextRenderer.DrawTextInRect(
             dc,
             presenter,
             rect.Label,
             new Rect(rect.X + 4, rect.Y + 2, Math.Max(0, rect.Width - 8), Math.Max(0, labelHeight - 4)),
             style.LabelFontSize,
-            Brushes.White,
+            textBrush,
             FontWeight.SemiBold);
         if (hasValue)
         {
+            var valueColor = MermaidPaintCache.WithAlpha(
+                MermaidPaintCache.GetBrushColor(textBrush, Colors.White),
+                ValueTextAlpha);
             MermaidTextRenderer.DrawTextInRect(
                 dc,
                 presenter,
                 rect.Value.ToString("0.##", CultureInfo.InvariantCulture),
                 new Rect(rect.X + 4, rect.Y + labelHeight, Math.Max(0, rect.Width - 8), rect.Height - labelHeight),
                 style.ValueFontSize,
-                new SolidColorBrush(Color.FromArgb(ValueTextAlpha, 255, 255, 255)));
+                MermaidPaintCache.GetBrush(valueColor));
         }
     }
-
-    private static Color GetPaletteColor(IReadOnlyList<Color> palette, int index) =>
-        palette.Count > 0 ? palette[index % palette.Count] : DefaultNodePalette[index % DefaultNodePalette.Count];
-
-    private static Color WithAlpha(Color color, byte alpha) => new(alpha, color.R, color.G, color.B);
 
     private sealed record TreeRect(
         double X,

@@ -226,6 +226,39 @@ public class SequenceRenderer : MermaidRenderer
     );
 
     /// <summary>
+    /// Calculates the desired size for a positioned sequence diagram, expanding for overflowing self-message labels.
+    /// </summary>
+    internal Size MeasureDiagram(MermaidPresenter presenter, PositionedSequenceDiagram diagram)
+    {
+        var style = CreateStyleSnapshot();
+        var maxRight = diagram.Width;
+        foreach (var message in diagram.Messages)
+        {
+            if (!message.IsSelf || string.IsNullOrEmpty(message.Label))
+            {
+                continue;
+            }
+
+            var label = message.Label;
+            TryStripAutoNumber(ref label, out _);
+            var measured = MermaidTextRenderer.MeasureText(presenter, label, presenter.EdgeLabelFontSize);
+            var right = message.X1 + style.SelfMessageWidth + 8 + measured.Width + 16;
+            if (right > maxRight)
+            {
+                maxRight = right;
+            }
+        }
+
+        return new Size(maxRight, diagram.Height);
+    }
+
+    /// <inheritdoc/>
+    protected override bool ShouldInvalidatePresenterMeasure(AvaloniaProperty property)
+    {
+        return property.Name is nameof(SelfMessageWidth);
+    }
+
+    /// <summary>
     /// Draws a positioned sequence diagram using this renderer part's current styled values.
     /// </summary>
     public void RenderDiagram(DrawingContext dc, MermaidPresenter presenter, PositionedSequenceDiagram diagram)
@@ -253,7 +286,7 @@ public class SequenceRenderer : MermaidRenderer
 
         foreach (var message in diagram.Messages)
         {
-            DrawMessage(dc, presenter, style, message);
+            DrawMessage(dc, presenter, style, message, diagram.DestroyMarkers);
         }
 
         foreach (var note in diagram.Notes)
@@ -383,7 +416,12 @@ public class SequenceRenderer : MermaidRenderer
             style.SmallCornerRadius);
     }
 
-    private static void DrawMessage(DrawingContext dc, MermaidPresenter presenter, Style style, PositionedSequenceMessage message)
+    private static void DrawMessage(
+        DrawingContext dc,
+        MermaidPresenter presenter,
+        Style style,
+        PositionedSequenceMessage message,
+        IReadOnlyList<PositionedDestroyMarker> destroys)
     {
         var pen = message.LineStyle == SequenceLineStyle.Dashed ? presenter.DottedLinePen : presenter.LinePen;
         if (pen is null)
@@ -397,10 +435,38 @@ public class SequenceRenderer : MermaidRenderer
             return;
         }
 
+        var x2 = message.X2;
+        if (destroys.Any(d => Math.Abs(d.X - x2) < 0.5 && Math.Abs(d.Y - message.Y) < 0.5))
+        {
+            x2 += x2 > message.X1 ? -(style.DestroyMarkerSize + 4) : style.DestroyMarkerSize + 4;
+        }
+
         var from = new Point(message.X1, message.Y);
-        var to = new Point(message.X2, message.Y);
+        var to = new Point(x2, message.Y);
         dc.DrawLine(pen, from, to);
-        MermaidDrawingHelpers.DrawArrowHead(dc, presenter.ArrowFill, pen, from, to, style.ArrowSize, message.ArrowHead == SequenceArrowHead.Filled);
+
+        if (message.ArrowHead == SequenceArrowHead.Cross)
+        {
+            var hasNearbyDestroy = destroys.Any(d =>
+                Math.Abs(d.Y - message.Y) < 0.5 &&
+                Math.Abs(d.X - message.X2) < 2 * style.DestroyMarkerSize + 4);
+            if (!hasNearbyDestroy)
+            {
+                MermaidDrawingHelpers.DrawCrossMarker(dc, pen, to, style.ArrowSize * 0.65);
+            }
+        }
+        else
+        {
+            MermaidDrawingHelpers.DrawArrowHead(
+                dc,
+                presenter.ArrowFill,
+                pen,
+                from,
+                to,
+                style.ArrowSize,
+                message.ArrowHead == SequenceArrowHead.Filled);
+        }
+
         if (message.Bidirectional)
         {
             MermaidDrawingHelpers.DrawArrowHead(
@@ -443,12 +509,28 @@ public class SequenceRenderer : MermaidRenderer
         dc.DrawLine(pen, p1, p2);
         dc.DrawLine(pen, p2, p3);
         dc.DrawLine(pen, p3, p4);
-        MermaidDrawingHelpers.DrawArrowHead(dc, presenter.ArrowFill, pen, p3, p4, style.ArrowSize, message.ArrowHead == SequenceArrowHead.Filled);
+        if (message.ArrowHead == SequenceArrowHead.Cross)
+        {
+            MermaidDrawingHelpers.DrawCrossMarker(dc, pen, p4, style.ArrowSize * 0.65);
+        }
+        else
+        {
+            MermaidDrawingHelpers.DrawArrowHead(
+                dc,
+                presenter.ArrowFill,
+                pen,
+                p3,
+                p4,
+                style.ArrowSize,
+                message.ArrowHead == SequenceArrowHead.Filled);
+        }
 
+        var label = message.Label;
+        DrawAutoNumberBadge(dc, presenter, style, message, ref label);
         MermaidTextRenderer.DrawInlineText(
             dc,
             presenter,
-            message.Label,
+            label,
             isMarkdown: false,
             message.X1 + style.SelfMessageWidth + 8,
             message.Y + style.SelfMessageHeight / 2,
@@ -458,6 +540,29 @@ public class SequenceRenderer : MermaidRenderer
             centerVertically: true);
     }
 
+    private static bool TryStripAutoNumber(ref string label, out string number)
+    {
+        number = string.Empty;
+        var dotIndex = label.IndexOf(". ", StringComparison.Ordinal);
+        if (dotIndex is <= 0 or > 4)
+        {
+            return false;
+        }
+
+        var candidate = label[..dotIndex];
+        foreach (var c in candidate)
+        {
+            if (!char.IsDigit(c))
+            {
+                return false;
+            }
+        }
+
+        number = candidate;
+        label = label[(dotIndex + 2)..];
+        return true;
+    }
+
     private static void DrawAutoNumberBadge(
         DrawingContext dc,
         MermaidPresenter presenter,
@@ -465,23 +570,14 @@ public class SequenceRenderer : MermaidRenderer
         PositionedSequenceMessage message,
         ref string label)
     {
-        var dotIndex = label.IndexOf(". ", StringComparison.Ordinal);
-        if (dotIndex is <= 0 or > 4)
+        if (!TryStripAutoNumber(ref label, out var number))
         {
             return;
         }
 
-        var number = label[..dotIndex];
-        foreach (var c in number)
-        {
-            if (!char.IsDigit(c))
-            {
-                return;
-            }
-        }
-
-        label = label[(dotIndex + 2)..];
         var center = new Point(message.X1, message.Y);
+        var fillColor = MermaidPaintCache.GetBrushColor(presenter.Foreground, Colors.Black);
+        var textBrush = MermaidPaintCache.GetContrastForeground(fillColor);
         dc.DrawEllipse(presenter.Foreground, null, center, style.AutoNumberBadgeRadius, style.AutoNumberBadgeRadius);
         MermaidTextRenderer.DrawText(
             dc,
@@ -490,7 +586,7 @@ public class SequenceRenderer : MermaidRenderer
             center.X,
             center.Y,
             presenter.KeyBadgeFontSize,
-            presenter.EdgeLabelBackground,
+            textBrush,
             TextAlignment.Center,
             centerVertically: true,
             FontWeight.Bold);
@@ -546,11 +642,13 @@ public class SequenceRenderer : MermaidRenderer
 
     private static void DrawConditionBadge(DrawingContext dc, MermaidPresenter presenter, Style style, string label, double centerX, double centerY)
     {
+        var badgeColor = MermaidPaintCache.GetBrushColor(presenter.Foreground, Colors.Black);
+        var textBrush = MermaidPaintCache.GetContrastForeground(badgeColor);
         var text = MermaidTextRenderer.CreateFormattedText(
             presenter,
             label,
             presenter.EdgeLabelFontSize,
-            presenter.EdgeLabelBackground,
+            textBrush,
             TextAlignment.Center,
             FontWeight.SemiBold);
         var width = text.Width + style.ConditionBadgePaddingX * 2;

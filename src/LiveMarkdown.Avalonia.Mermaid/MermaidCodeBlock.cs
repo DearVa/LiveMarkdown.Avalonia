@@ -5,16 +5,26 @@ using Markdig.Syntax;
 
 namespace LiveMarkdown.Avalonia;
 
+/// <summary>
+/// Markdig fenced code block representing a Mermaid diagram.
+/// </summary>
 public class MermaidCodeBlock(BlockParser parser) : FencedCodeBlock(parser);
 
+/// <summary>
+/// Markdig block parser that recognizes <c>mermaid</c> fenced code blocks.
+/// </summary>
 public class MermaidBlockParser : FencedBlockParserBase<MermaidCodeBlock>
 {
+    /// <summary>
+    /// Initializes a new instance of <see cref="MermaidBlockParser"/>.
+    /// </summary>
     public MermaidBlockParser()
     {
         OpeningCharacters = ['`', '~'];
         InfoPrefix = "mermaid";
     }
 
+    /// <inheritdoc/>
     public override BlockState TryOpen(BlockProcessor processor)
     {
         if (!IsMermaidFenceOpening(processor.Line.AsSpan()))
@@ -25,6 +35,7 @@ public class MermaidBlockParser : FencedBlockParserBase<MermaidCodeBlock>
         return base.TryOpen(processor);
     }
 
+    /// <inheritdoc/>
     protected override MermaidCodeBlock CreateFencedBlock(BlockProcessor processor)
     {
         return new MermaidCodeBlock(this);
@@ -66,8 +77,12 @@ public class MermaidBlockParser : FencedBlockParserBase<MermaidCodeBlock>
     }
 }
 
+/// <summary>
+/// Markdig extension registering <see cref="MermaidBlockParser"/>.
+/// </summary>
 public class MermaidExtension : IMarkdownExtension
 {
+    /// <inheritdoc/>
     public void Setup(MarkdownPipelineBuilder pipeline)
     {
         if (!pipeline.BlockParsers.Contains<MermaidBlockParser>())
@@ -76,13 +91,20 @@ public class MermaidExtension : IMarkdownExtension
         }
     }
 
+    /// <inheritdoc/>
     public void Setup(MarkdownPipeline pipeline, IMarkdownRenderer renderer)
     {
     }
 }
 
+/// <summary>
+/// Extension methods for enabling Mermaid block parsing in Markdig pipelines.
+/// </summary>
 public static class MermaidExtensionBuilder
 {
+    /// <summary>
+    /// Registers the <see cref="MermaidExtension"/> on the pipeline builder if not already present.
+    /// </summary>
     public static MarkdownPipelineBuilder UseMermaid(this MarkdownPipelineBuilder pipeline)
     {
         pipeline.Extensions.AddIfNotAlready<MermaidExtension>();

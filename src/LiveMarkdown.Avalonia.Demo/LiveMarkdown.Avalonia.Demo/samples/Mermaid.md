@@ -234,3 +234,164 @@ venn-beta
     union Mermaider, Avalonia["Native layout"]
     union Markdig, Avalonia["FormattedText spans"]
 ```
+
+## Gantt Chart
+
+```mermaid
+gantt
+    title 项目排期
+    dateFormat YYYY-MM-DD
+    section 设计
+    需求调研 :done, a1, 2026-01-01, 7d
+    原型设计 :active, a2, after a1, 10d
+    section 开发
+    后端实现 :b1, after a2, 20d
+    前端实现 :b2, after a2, 25d
+```
+
+## Mindmap
+
+```mermaid
+mindmap
+  root((LiveMarkdown 架构))
+    解析层
+      (Markdig 扩展)
+      {{Mermaider 0.19}}
+    渲染引擎
+      [Avalonia 原生]
+      ))几何缓存((
+    用户体验
+      )缩放平移(
+```
+
+## XY Chart
+
+```mermaid
+xychart-beta
+    title "季度性能与吞吐对比"
+    x-axis [Q1, Q2, Q3, Q4]
+    y-axis "吞吐量 (ops/s)" 0 --> 120
+    bar [45, 68, 88, 112]
+    line [38, 60, 82, 108]
+```
+
+## Kanban Board
+
+```mermaid
+kanban
+  Backlog
+    Requirement Review
+    API Alignment
+  In Progress
+    Native Gantt Renderer
+    CJK Layout Tuning
+  Done
+    Mermaider 0.19 Upgrade
+```
+
+## User Journey
+
+```mermaid
+journey
+    title Documentation Authoring Journey
+    section Authoring
+    Open Markdown : 5 : Author
+    Write Gantt Syntax : 4 : Author, Reviewer
+    section Preview
+    Pan and Zoom Details : 5 : Author
+    Verify Dark Theme : 4 : Designer
+```
+
+## Requirement Diagram
+
+```mermaid
+requirementDiagram
+    requirement latency_req {
+        id: REQ-101
+        text: First-frame layout and render under 16ms
+        risk: high
+        verifymethod: test
+    }
+    element native_engine {
+        type: Avalonia Renderer
+        docRef: MermaidPresenter.cs
+    }
+    native_engine - satisfies -> latency_req
+```
+
+## C4 Context
+
+```mermaid
+C4Context
+    title System Context Diagram
+    Person(user, "Reader", "Reads technical docs with live Mermaid diagrams")
+    System_Boundary(app, "Desktop Client") {
+        System(viewer, "LiveMarkdown", "Native Avalonia renderer")
+        SystemDb(cache, "Geometry Cache", "Retained layout and paint cache")
+    }
+    System_Ext(cloud, "Remote Repo", "Syncs Markdown documents")
+    Rel(user, viewer, "Interacts")
+    BiRel(viewer, cache, "Reads/Writes")
+    Rel(viewer, cloud, "Fetches", "HTTPS")
+```
+
+## Architecture Diagram
+
+```mermaid
+architecture-beta
+    group edge(cloud)[Edge]
+    group core(server)[Core Services]
+    service gw(internet)[API Gateway] in edge
+    service api(server)[Engine] in core
+    service db(database)[Database] in core
+    gw:R --> L:api
+    api:R --> L:db
+```
+
+## Block Diagram
+
+```mermaid
+block-beta
+    columns 3
+    Frontend["Frontend"] Backend["Core Renderer"] Engine["Pipeline"]
+    space
+    Cache["Geometry & Paint Cache"]:2 Storage("Storage")
+    Frontend -->|IPC| Backend
+    Backend --> Storage
+```
+
+## Sankey Diagram
+
+```mermaid
+sankey-beta
+    Budget,UI Experience,55
+    Budget,Core Engine,85
+    Budget,Testing,40
+    Core Engine,Layout,45
+    Core Engine,Caching,40
+```
+
+## Packet Diagram
+
+```mermaid
+packet-beta
+    title Custom Frame Header
+    0-15: "Src Port"
+    16-31: "Dst Port"
+    32-63: "Sequence Number"
+    64-67: "Offset"
+    68-73: "Flags"
+    74-95: "Window & Checksum"
+```
+
+## Tree View
+
+```mermaid
+treeView-beta
+    LiveMarkdown.Avalonia/ ## Repository root
+        src/ ## Source code
+            LiveMarkdown.Avalonia.Mermaid/ :::highlight
+                Rendering/ ## 24 native diagram renderers
+                MarkdownMermaid.cs icon(file:code) ## Markdown host control
+        tests/ ## Automated tests
+```

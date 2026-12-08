@@ -16,11 +16,7 @@ namespace LiveMarkdown.Avalonia;
 /// </remarks>
 public sealed class GitGraphRenderer : MermaidRenderer
 {
-    private static readonly IReadOnlyList<Color> DefaultBranchPalette =
-    [
-        Color.Parse("#4e79a7"), Color.Parse("#f28e2b"), Color.Parse("#e15759"), Color.Parse("#76b7b2"),
-        Color.Parse("#59a14f"), Color.Parse("#edc948"), Color.Parse("#b07aa1"), Color.Parse("#ff9da7")
-    ];
+    private static readonly IReadOnlyList<Color> DefaultBranchPalette = MermaidPaintCache.DefaultDataPalette;
 
     // Mermaider's SVG renderer returns a small empty canvas when there are no commits.
     private const double EmptyFallbackWidth = 200;
@@ -263,14 +259,30 @@ public sealed class GitGraphRenderer : MermaidRenderer
         IReadOnlyList<Color> BranchPalette
     );
 
+    private readonly record struct CacheKey(GitGraph Graph, FontFamily? FontFamily, Style Style);
+
+    private sealed class PreparedGitGraph(
+        CacheKey key,
+        SimulationResult simulation,
+        Style fittedStyle,
+        double tagPillHeight)
+    {
+        public CacheKey Key { get; } = key;
+        public SimulationResult Simulation { get; } = simulation;
+        public Style FittedStyle { get; } = fittedStyle;
+        public double TagPillHeight { get; } = tagPillHeight;
+        public StreamGeometry?[]? LinkPaths { get; set; }
+    }
+
+    private PreparedGitGraph? _preparedCache;
+
     /// <summary>
     /// Calculates the desired size for the graph using this renderer part's current styled values.
     /// </summary>
     public Size MeasureDiagram(GitGraph graph)
     {
-        var style = CreateStyleSnapshot();
-        var simulation = Simulate(graph, style);
-        return Measure(simulation, FitLabelSpacing(Owner, simulation, style));
+        var prepared = GetOrPrepare(Owner, graph, CreateStyleSnapshot());
+        return Measure(prepared.Simulation, prepared.FittedStyle);
     }
 
     /// <summary>
@@ -278,27 +290,29 @@ public sealed class GitGraphRenderer : MermaidRenderer
     /// </summary>
     public void RenderDiagram(DrawingContext dc, MermaidPresenter presenter, GitGraph graph)
     {
-        var style = CreateStyleSnapshot();
-        var simulation = Simulate(graph, style);
-        style = FitLabelSpacing(presenter, simulation, style);
+        var prepared = GetOrPrepare(presenter, graph, CreateStyleSnapshot());
+        var simulation = prepared.Simulation;
+        var style = prepared.FittedStyle;
         if (simulation.Commits.Count == 0)
         {
             return;
         }
+
+        EnsureLinkPaths(prepared);
 
         foreach (var branch in simulation.Branches)
         {
             DrawBranchLabel(dc, presenter, style, branch);
         }
 
-        foreach (var link in simulation.Links)
+        for (var i = 0; i < simulation.Links.Count; i++)
         {
-            DrawLink(dc, style, link, simulation);
+            DrawLink(dc, style, simulation.Links[i], simulation, prepared.LinkPaths![i]);
         }
 
         foreach (var commit in simulation.Commits)
         {
-            DrawCommit(dc, presenter, style, commit);
+            DrawCommit(dc, presenter, style, commit, prepared.TagPillHeight);
         }
     }
 
@@ -311,51 +325,108 @@ public sealed class GitGraphRenderer : MermaidRenderer
             nameof(LabelFontSize) or nameof(TagFontSize) or nameof(BranchFontSize);
     }
 
+    private PreparedGitGraph GetOrPrepare(MermaidPresenter? presenter, GitGraph graph, Style style)
+    {
+        var key = new CacheKey(graph, presenter?.FontFamily, style);
+        if (_preparedCache is { } cached && cached.Key == key)
+        {
+            return cached;
+        }
+
+        var simulation = Simulate(graph, style);
+        var fitted = FitLabelSpacing(presenter, simulation, style, out var tagPillHeight);
+        var prepared = new PreparedGitGraph(key, simulation, fitted, tagPillHeight);
+        _preparedCache = prepared;
+        return prepared;
+    }
+
+    private static void EnsureLinkPaths(PreparedGitGraph prepared)
+    {
+        if (prepared.LinkPaths is not null)
+        {
+            return;
+        }
+
+        var simulation = prepared.Simulation;
+        var style = prepared.FittedStyle;
+        var paths = new StreamGeometry?[simulation.Links.Count];
+        for (var i = 0; i < simulation.Links.Count; i++)
+        {
+            var link = simulation.Links[i];
+            var from = simulation.Commits[link.FromIndex];
+            var to = simulation.Commits[link.ToIndex];
+            if (from.Lane == to.Lane)
+            {
+                continue;
+            }
+
+            var x1 = style.LeftPadding + from.Position * style.CommitSpacing;
+            var y1 = style.TopPadding + from.Lane * style.LaneSpacing;
+            var x2 = style.LeftPadding + to.Position * style.CommitSpacing;
+            var y2 = style.TopPadding + to.Lane * style.LaneSpacing;
+            var midX = (x1 + x2) / 2;
+
+            var geometry = new StreamGeometry();
+            using (var ctx = geometry.Open())
+            {
+                ctx.BeginFigure(new Point(x1, y1), isFilled: false);
+                ctx.CubicBezierTo(new Point(midX, y1), new Point(midX, y2), new Point(x2, y2));
+            }
+
+            paths[i] = geometry;
+        }
+
+        prepared.LinkPaths = paths;
+    }
+
     // Commit spacing and branch-label gutters are minimums, not fixed text allocations.
     // Use the same measured dimensions in MeasureDiagram and RenderDiagram.
-    private static Style FitLabelSpacing(MermaidPresenter? presenter, SimulationResult simulation, Style style)
+    private static Style FitLabelSpacing(MermaidPresenter? presenter, SimulationResult simulation, Style style, out double tagPillHeight)
     {
-        if (presenter is null || simulation.Commits.Count == 0)
+        tagPillHeight = TagPillHeight;
+        if (simulation.Commits.Count == 0)
         {
             return style;
         }
+
         var commitWidth = 0.0;
         var branchWidth = 0.0;
         var labelHeight = 0.0;
+        var hasTags = false;
+
         foreach (var commit in simulation.Commits)
         {
-            var label = MermaidTextRenderer.CreateFormattedText(
-                presenter,
-                commit.Label ?? string.Empty,
-                style.LabelFontSize,
-                presenter.Foreground,
-                TextAlignment.Center);
-            var tag = MermaidTextRenderer.CreateFormattedText(
-                presenter,
-                commit.Tag ?? string.Empty,
-                style.TagFontSize,
-                presenter.Foreground,
-                TextAlignment.Center,
-                FontWeight.Medium);
-            commitWidth = Math.Max(commitWidth, Math.Max(label.Width, tag.Width + TagPillHorizontalPadding * 2));
-            labelHeight = Math.Max(labelHeight, label.Height);
+            var labelSize = MermaidTextRenderer.MeasureText(presenter, commit.Label ?? string.Empty, style.LabelFontSize);
+            var tagSize = string.IsNullOrEmpty(commit.Tag)
+                ? default
+                : MermaidTextRenderer.MeasureText(presenter, commit.Tag, style.TagFontSize, FontWeight.Medium);
+
+            if (!string.IsNullOrEmpty(commit.Tag))
+            {
+                hasTags = true;
+                tagPillHeight = Math.Max(tagPillHeight, tagSize.Height + 4);
+            }
+
+            commitWidth = Math.Max(commitWidth, Math.Max(labelSize.Width, tagSize.Width + TagPillHorizontalPadding * 2));
+            labelHeight = Math.Max(labelHeight, labelSize.Height);
         }
+
         foreach (var branch in simulation.Branches)
         {
-            var text = MermaidTextRenderer.CreateFormattedText(
-                presenter,
-                branch.Name,
-                style.BranchFontSize,
-                presenter.Foreground,
-                TextAlignment.Left,
-                FontWeight.SemiBold);
-            branchWidth = Math.Max(branchWidth, text.Width + BranchPillHorizontalPadding * 2);
+            var size = MermaidTextRenderer.MeasureText(presenter, branch.Name, style.BranchFontSize, FontWeight.SemiBold);
+            branchWidth = Math.Max(branchWidth, size.Width + BranchPillHorizontalPadding * 2);
         }
+
+        var minTopPadding = hasTags
+            ? Math.Max(style.TopPadding, -style.TagOffsetY + tagPillHeight / 2 + 8)
+            : style.TopPadding;
+
         return style with
         {
             CommitSpacing = Math.Max(style.CommitSpacing, commitWidth + 20),
             LeftPadding = Math.Max(style.LeftPadding, branchWidth + commitWidth / 2 + 20),
-            LaneSpacing = Math.Max(style.LaneSpacing, style.CommitLabelOffsetY - style.TagOffsetY + labelHeight + 12)
+            TopPadding = minTopPadding,
+            LaneSpacing = Math.Max(style.LaneSpacing, style.CommitLabelOffsetY - style.TagOffsetY + labelHeight + tagPillHeight * 0.75)
         };
     }
 
@@ -389,15 +460,15 @@ public sealed class GitGraphRenderer : MermaidRenderer
             CommitLabelOffsetY,
             TagOffsetY,
             LinkStrokeThickness,
-            LabelFontSize,
-            TagFontSize,
-            BranchFontSize,
-            BranchPalette);
+            ResolveFontSize(Owner, LabelFontSizeProperty, LabelFontSize),
+            ResolveFontSize(Owner, TagFontSizeProperty, TagFontSize),
+            ResolveFontSize(Owner, BranchFontSizeProperty, BranchFontSize),
+            ResolvePalette(Owner, BranchPaletteProperty, BranchPalette));
 
     private static void DrawBranchLabel(DrawingContext dc, MermaidPresenter presenter, Style style, BranchInfo branch)
     {
         var y = style.TopPadding + branch.Lane * style.LaneSpacing;
-        var brush = new SolidColorBrush(branch.Color);
+        var brush = MermaidPaintCache.GetBrush(branch.Color);
         var text = MermaidTextRenderer.CreateFormattedText(
             presenter,
             branch.Name,
@@ -409,7 +480,7 @@ public sealed class GitGraphRenderer : MermaidRenderer
         var pillWidth = text.Width + BranchPillHorizontalPadding * 2;
 
         dc.DrawRectangle(
-            new SolidColorBrush(WithAlpha(branch.Color, SubtleFillAlpha)),
+            MermaidPaintCache.GetBrush(branch.Color, SubtleFillAlpha),
             null,
             new Rect(6, y - pillHeight / 2, pillWidth, pillHeight),
             pillHeight / 2,
@@ -417,39 +488,38 @@ public sealed class GitGraphRenderer : MermaidRenderer
         dc.DrawText(text, new Point(6 + BranchPillHorizontalPadding, y - text.Height / 2));
     }
 
-    private static void DrawLink(DrawingContext dc, Style style, CommitLink link, SimulationResult simulation)
+    private static void DrawLink(
+        DrawingContext dc,
+        Style style,
+        CommitLink link,
+        SimulationResult simulation,
+        StreamGeometry? curvedPath)
     {
         var from = simulation.Commits[link.FromIndex];
         var to = simulation.Commits[link.ToIndex];
-        var x1 = style.LeftPadding + from.Position * style.CommitSpacing;
-        var y1 = style.TopPadding + from.Lane * style.LaneSpacing;
-        var x2 = style.LeftPadding + to.Position * style.CommitSpacing;
-        var y2 = style.TopPadding + to.Lane * style.LaneSpacing;
-        var pen = new Pen(new SolidColorBrush(link.Color), style.LinkStrokeThickness);
+        var pen = MermaidPaintCache.GetPen(link.Color, style.LinkStrokeThickness);
 
-        if (Math.Abs(y1 - y2) < 0.01)
+        if (from.Lane == to.Lane)
         {
-            dc.DrawLine(pen, new Point(x1, y1), new Point(x2, y2));
+            var x1 = style.LeftPadding + from.Position * style.CommitSpacing;
+            var y1 = style.TopPadding + from.Lane * style.LaneSpacing;
+            var x2 = style.LeftPadding + to.Position * style.CommitSpacing;
+            dc.DrawLine(pen, new Point(x1, y1), new Point(x2, y1));
             return;
         }
 
-        var geometry = new StreamGeometry();
-        using (var ctx = geometry.Open())
+        if (curvedPath is not null)
         {
-            var midX = (x1 + x2) / 2;
-            ctx.BeginFigure(new Point(x1, y1), isFilled: false);
-            ctx.CubicBezierTo(new Point(midX, y1), new Point(midX, y2), new Point(x2, y2));
+            dc.DrawGeometry(null, pen, curvedPath);
         }
-
-        dc.DrawGeometry(null, pen, geometry);
     }
 
-    private static void DrawCommit(DrawingContext dc, MermaidPresenter presenter, Style style, CommitInfo commit)
+    private static void DrawCommit(DrawingContext dc, MermaidPresenter presenter, Style style, CommitInfo commit, double tagPillHeight)
     {
         var cx = style.LeftPadding + commit.Position * style.CommitSpacing;
         var cy = style.TopPadding + commit.Lane * style.LaneSpacing;
-        var brush = new SolidColorBrush(commit.Color);
-        var bgPen = new Pen(presenter.BackgroundBrush ?? Brushes.Transparent, CommitStrokeThickness);
+        var brush = MermaidPaintCache.GetBrush(commit.Color);
+        var bgPen = MermaidPaintCache.GetPen(presenter.BackgroundBrush ?? Brushes.Transparent, CommitStrokeThickness);
 
         switch (commit.Type)
         {
@@ -462,15 +532,18 @@ public sealed class GitGraphRenderer : MermaidRenderer
                     HighlightCornerRadius);
                 break;
             case GitCommitType.Reverse:
+            {
+                var commitPen = MermaidPaintCache.GetPen(commit.Color, CommitStrokeThickness);
                 dc.DrawEllipse(
                     presenter.BackgroundBrush ?? Brushes.Transparent,
-                    new Pen(brush, CommitStrokeThickness),
+                    commitPen,
                     new Point(cx, cy),
                     style.CommitRadius,
                     style.CommitRadius);
-                dc.DrawLine(new Pen(brush, CommitStrokeThickness), new Point(cx - 5, cy - 5), new Point(cx + 5, cy + 5));
-                dc.DrawLine(new Pen(brush, CommitStrokeThickness), new Point(cx + 5, cy - 5), new Point(cx - 5, cy + 5));
+                dc.DrawLine(commitPen, new Point(cx - 5, cy - 5), new Point(cx + 5, cy + 5));
+                dc.DrawLine(commitPen, new Point(cx + 5, cy - 5), new Point(cx - 5, cy + 5));
                 break;
+            }
             default:
                 var radius = commit.IsMerge ? style.CommitRadius + 2 : style.CommitRadius;
                 dc.DrawEllipse(brush, bgPen, new Point(cx, cy), radius, radius);
@@ -498,13 +571,13 @@ public sealed class GitGraphRenderer : MermaidRenderer
 
         if (commit.Tag is { Length: > 0 })
         {
-            DrawTag(dc, presenter, style, commit, cx, cy);
+            DrawTag(dc, presenter, style, commit, cx, cy, tagPillHeight);
         }
     }
 
-    private static void DrawTag(DrawingContext dc, MermaidPresenter presenter, Style style, CommitInfo commit, double cx, double cy)
+    private static void DrawTag(DrawingContext dc, MermaidPresenter presenter, Style style, CommitInfo commit, double cx, double cy, double tagPillHeight)
     {
-        var brush = new SolidColorBrush(commit.Color);
+        var brush = MermaidPaintCache.GetBrush(commit.Color);
         var text = MermaidTextRenderer.CreateFormattedText(
             presenter,
             commit.Tag!,
@@ -513,12 +586,13 @@ public sealed class GitGraphRenderer : MermaidRenderer
             TextAlignment.Center,
             FontWeight.Medium);
         var tagWidth = text.Width + TagPillHorizontalPadding * 2;
+        var pillHeight = Math.Max(tagPillHeight, text.Height + 4);
         var tagCenterY = cy + style.TagOffsetY;
 
         dc.DrawRectangle(
-            new SolidColorBrush(WithAlpha(commit.Color, SubtleFillAlpha)),
+            MermaidPaintCache.GetBrush(commit.Color, SubtleFillAlpha),
             null,
-            new Rect(cx - tagWidth / 2, tagCenterY - TagPillHeight / 2, tagWidth, TagPillHeight),
+            new Rect(cx - tagWidth / 2, tagCenterY - pillHeight / 2, tagWidth, pillHeight),
             TagPillCornerRadius,
             TagPillCornerRadius);
         dc.DrawText(text, new Point(cx - text.Width / 2, tagCenterY - text.Height / 2));
@@ -528,33 +602,37 @@ public sealed class GitGraphRenderer : MermaidRenderer
     {
         var commits = new List<CommitInfo>();
         var links = new List<CommitLink>();
-        var branches = new Dictionary<string, int>();
-        var branchColors = new Dictionary<string, Color>();
-        var branchHeads = new Dictionary<string, int>();
-        var branchList = new List<BranchInfo>();
-        var nextLane = 0;
-        var position = 0;
+        var branchSpecs = new List<(string Name, int DeclIndex, int? Order)>();
+        var branchIndexByName = new Dictionary<string, int>(StringComparer.Ordinal);
+        var branchHeads = new Dictionary<string, int>(StringComparer.Ordinal);
+        var branchColors = new Dictionary<string, Color>(StringComparer.Ordinal);
+
+        void RegisterBranch(string name, int? order)
+        {
+            if (branchIndexByName.ContainsKey(name))
+            {
+                return;
+            }
+
+            var declIndex = branchSpecs.Count;
+            branchIndexByName[name] = declIndex;
+            branchSpecs.Add((name, declIndex, order));
+            branchColors[name] = MermaidPaintCache.GetPaletteColor(style.BranchPalette, declIndex);
+        }
+
+        RegisterBranch("main", 0);
         var currentBranch = "main";
-        var mainColor = GetPaletteColor(style.BranchPalette, 0);
-
-        branches["main"] = nextLane++;
-        branchColors["main"] = mainColor;
-        branchList.Add(new BranchInfo("main", 0, mainColor));
-
         var commitCounter = 0;
+        var position = 0;
 
         foreach (var action in graph.Actions)
         {
             switch (action)
             {
                 case GitBranchAction branch:
-                    if (!branches.ContainsKey(branch.Name))
+                    if (!branchIndexByName.ContainsKey(branch.Name))
                     {
-                        var lane = nextLane++;
-                        var color = GetPaletteColor(style.BranchPalette, lane);
-                        branches[branch.Name] = lane;
-                        branchColors[branch.Name] = color;
-                        branchList.Add(new BranchInfo(branch.Name, lane, color));
+                        RegisterBranch(branch.Name, branch.Order);
                         if (branchHeads.TryGetValue(currentBranch, out var forkIndex))
                         {
                             branchHeads[branch.Name] = forkIndex;
@@ -570,13 +648,13 @@ public sealed class GitGraphRenderer : MermaidRenderer
 
                 case GitCommitAction commit:
                 {
-                    var lane = branches.GetValueOrDefault(currentBranch, 0);
-                    var color = branchColors.GetValueOrDefault(currentBranch, mainColor);
+                    var declIndex = branchIndexByName.GetValueOrDefault(currentBranch, 0);
+                    var color = branchColors.GetValueOrDefault(currentBranch, branchColors["main"]);
                     var label = commit.Id ?? commitCounter.ToString(CultureInfo.InvariantCulture);
                     commitCounter++;
 
                     var index = commits.Count;
-                    commits.Add(new CommitInfo(position, lane, color, label, commit.Tag, commit.Type, false));
+                    commits.Add(new CommitInfo(position, declIndex, color, label, commit.Tag, commit.Type, false));
                     if (branchHeads.TryGetValue(currentBranch, out var previousIndex))
                     {
                         links.Add(new CommitLink(previousIndex, index, color));
@@ -589,12 +667,12 @@ public sealed class GitGraphRenderer : MermaidRenderer
 
                 case GitMergeAction merge:
                 {
-                    var lane = branches.GetValueOrDefault(currentBranch, 0);
-                    var color = branchColors.GetValueOrDefault(currentBranch, mainColor);
+                    var declIndex = branchIndexByName.GetValueOrDefault(currentBranch, 0);
+                    var color = branchColors.GetValueOrDefault(currentBranch, branchColors["main"]);
                     commitCounter++;
 
                     var index = commits.Count;
-                    commits.Add(new CommitInfo(position, lane, color, merge.Id, merge.Tag, merge.Type, true));
+                    commits.Add(new CommitInfo(position, declIndex, color, merge.Id, merge.Tag, merge.Type, true));
                     if (branchHeads.TryGetValue(currentBranch, out var previousIndex))
                     {
                         links.Add(new CommitLink(previousIndex, index, color));
@@ -612,12 +690,12 @@ public sealed class GitGraphRenderer : MermaidRenderer
 
                 case GitCherryPickAction cherryPick:
                 {
-                    var lane = branches.GetValueOrDefault(currentBranch, 0);
-                    var color = branchColors.GetValueOrDefault(currentBranch, mainColor);
+                    var declIndex = branchIndexByName.GetValueOrDefault(currentBranch, 0);
+                    var color = branchColors.GetValueOrDefault(currentBranch, branchColors["main"]);
                     commitCounter++;
 
                     var index = commits.Count;
-                    commits.Add(new CommitInfo(position, lane, color, cherryPick.Id, null, GitCommitType.Normal, false));
+                    commits.Add(new CommitInfo(position, declIndex, color, cherryPick.Id, null, GitCommitType.Normal, false));
                     if (branchHeads.TryGetValue(currentBranch, out var previousIndex))
                     {
                         links.Add(new CommitLink(previousIndex, index, color));
@@ -630,13 +708,28 @@ public sealed class GitGraphRenderer : MermaidRenderer
             }
         }
 
+        // Map declaration index -> final lane index respecting explicit branch order when provided.
+        var orderedBranches = branchSpecs
+            .OrderBy(b => b.Order ?? int.MaxValue)
+            .ThenBy(b => b.DeclIndex)
+            .ToList();
+        var laneByDeclIndex = new int[branchSpecs.Count];
+        var branchList = new List<BranchInfo>(orderedBranches.Count);
+        for (var lane = 0; lane < orderedBranches.Count; lane++)
+        {
+            var spec = orderedBranches[lane];
+            laneByDeclIndex[spec.DeclIndex] = lane;
+            branchList.Add(new BranchInfo(spec.Name, lane, branchColors[spec.Name]));
+        }
+
+        for (var i = 0; i < commits.Count; i++)
+        {
+            var c = commits[i];
+            commits[i] = c with { Lane = laneByDeclIndex[c.Lane] };
+        }
+
         return new SimulationResult(commits, links, branchList);
     }
-
-    private static Color GetPaletteColor(IReadOnlyList<Color> palette, int index) =>
-        palette.Count > 0 ? palette[index % palette.Count] : DefaultBranchPalette[index % DefaultBranchPalette.Count];
-
-    private static Color WithAlpha(Color color, byte alpha) => new(alpha, color.R, color.G, color.B);
 
     private sealed record CommitInfo(int Position, int Lane, Color Color, string? Label, string? Tag, GitCommitType Type, bool IsMerge);
 

@@ -5,6 +5,7 @@ using Avalonia.Animation.Easings;
 using Avalonia.Controls;
 using Avalonia.Controls.Metadata;
 using Avalonia.Controls.Presenters;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
@@ -306,6 +307,7 @@ public partial class MarkdownMermaid : MarkdownContentControl
     private MermaidRenderOptions? _builtOptions;
     private string? _pendingSource;
     private MermaidRenderOptions? _pendingOptions;
+    private PanAndZoom? _panAndZoom;
     private int _buildGeneration;
     private CancellationTokenSource? _buildCts;
     private CancellationTokenSource? _revealCts;
@@ -379,6 +381,13 @@ public partial class MarkdownMermaid : MarkdownContentControl
         {
             SyncVisualState();
         }
+    }
+
+    /// <inheritdoc />
+    protected override void OnApplyTemplate(TemplateAppliedEventArgs e)
+    {
+        base.OnApplyTemplate(e);
+        _panAndZoom = e.NameScope.Find<PanAndZoom>(PanAndZoomPartName);
     }
 
     /// <inheritdoc />
@@ -478,6 +487,7 @@ public partial class MarkdownMermaid : MarkdownContentControl
                 }
 
                 cts.Dispose();
+                var previousBuiltSource = _builtSource;
                 _updating = true;
                 try
                 {
@@ -491,6 +501,11 @@ public partial class MarkdownMermaid : MarkdownContentControl
                 finally
                 {
                     _updating = false;
+                }
+
+                if (!string.Equals(previousBuiltSource, source, StringComparison.Ordinal))
+                {
+                    _panAndZoom?.ResetView();
                 }
 
                 SyncVisualState();

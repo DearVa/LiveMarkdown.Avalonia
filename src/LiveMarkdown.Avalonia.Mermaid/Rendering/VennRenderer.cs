@@ -14,11 +14,7 @@ namespace LiveMarkdown.Avalonia;
 /// </remarks>
 public sealed class VennRenderer : MermaidRenderer
 {
-    private static readonly IReadOnlyList<Color> DefaultSetPalette =
-    [
-        Color.Parse("#4e79a7"), Color.Parse("#f28e2b"), Color.Parse("#e15759"), Color.Parse("#76b7b2"),
-        Color.Parse("#59a14f"), Color.Parse("#edc948"), Color.Parse("#b07aa1"), Color.Parse("#ff9da7")
-    ];
+    private static readonly IReadOnlyList<Color> DefaultSetPalette = MermaidPaintCache.DefaultDataPalette;
 
     // SVG-compatible placement multipliers. They encode Mermaid's compact illustrative layout.
     private const double TwoSetOffsetRatio = 0.55;
@@ -127,6 +123,19 @@ public sealed class VennRenderer : MermaidRenderer
         IReadOnlyList<Color> SetPalette
     );
 
+    private readonly record struct CacheKey(VennDiagram Diagram, FontFamily? FontFamily, Style Style);
+
+    private readonly record struct PlacedLabel(string Text, Rect Bounds, double FontSize, FontWeight Weight);
+
+    private sealed class PreparedVenn(CacheKey key, Point[] positions, List<PlacedLabel> labels)
+    {
+        public CacheKey Key { get; } = key;
+        public Point[] Positions { get; } = positions;
+        public List<PlacedLabel> Labels { get; } = labels;
+    }
+
+    private PreparedVenn? _preparedCache;
+
     /// <summary>
     /// Calculates the desired size for the diagram using this renderer part's current styled values.
     /// </summary>
@@ -147,64 +156,23 @@ public sealed class VennRenderer : MermaidRenderer
             return;
         }
 
-        var positions = ComputePositions(diagram.Sets.Count, style);
-        var setPositions = new Dictionary<string, Point>();
+        var prepared = GetOrPrepare(presenter, diagram, style);
 
         for (var i = 0; i < diagram.Sets.Count; i++)
         {
-            var set = diagram.Sets[i];
-            var position = positions[i];
-            var color = GetPaletteColor(style.SetPalette, i);
-            var stroke = new Pen(new SolidColorBrush(color), SetStrokeThickness);
-
-            setPositions[set.Id] = position;
+            var position = prepared.Positions[i];
+            var color = MermaidPaintCache.GetPaletteColor(style.SetPalette, i);
             dc.DrawEllipse(
-                new SolidColorBrush(WithAlpha(color, SetFillAlpha)),
-                stroke,
+                MermaidPaintCache.GetBrush(color, SetFillAlpha),
+                MermaidPaintCache.GetPen(color, SetStrokeThickness),
                 position,
                 style.BaseRadius,
                 style.BaseRadius);
         }
 
-        var centroid = new Point(positions.Average(point => point.X), positions.Average(point => point.Y));
-        var occupied = new List<Rect>();
-        for (var i = 0; i < diagram.Sets.Count; i++)
+        foreach (var label in prepared.Labels)
         {
-            var anchor = PushOutward(positions[i], centroid, diagram.Sets.Count == 1 ? 0 : style.BaseRadius * 0.55);
-            DrawLabel(diagram.Sets[i].Label, anchor, style.BaseRadius * 1.15, style.SetLabelFontSize, FontWeight.SemiBold);
-        }
-        foreach (var union in diagram.Unions)
-        {
-            if (union.Label is not { Length: > 0 } label)
-            {
-                continue;
-            }
-            var members = union.SetIds.Where(setPositions.ContainsKey).Select(id => setPositions[id]).ToList();
-            if (members.Count == 0)
-            {
-                continue;
-            }
-            var anchor = new Point(members.Average(point => point.X), members.Average(point => point.Y));
-            if (members.Count < diagram.Sets.Count)
-            {
-                anchor = PushOutward(anchor, centroid, style.BaseRadius * 0.2);
-            }
-            DrawLabel(label, anchor, style.BaseRadius * 0.9, style.UnionLabelFontSize, FontWeight.Medium);
-        }
-
-        void DrawLabel(string label, Point anchor, double width, double fontSize, FontWeight weight)
-        {
-            var text = MermaidTextRenderer.CreateFormattedText(presenter, label, fontSize, presenter.Foreground, TextAlignment.Center, weight);
-            text.MaxTextWidth = Math.Max(1, width);
-            text.MaxTextHeight = fontSize * 3;
-            text.Trimming = TextTrimming.WordEllipsis;
-            var bounds = MermaidLabelPlacement.Place(
-                new Size(text.MaxTextWidth, text.Height),
-                anchor,
-                occupied,
-                new Rect(4, 4, Math.Max(0, style.CenterX * 2 - 8), Math.Max(0, style.CenterY * 2 - 8)));
-            occupied.Add(bounds);
-            MermaidTextRenderer.DrawTextInRect(dc, presenter, label, bounds, fontSize, presenter.Foreground, weight);
+            MermaidTextRenderer.DrawTextInRect(dc, presenter, label.Text, label.Bounds, label.FontSize, presenter.Foreground, label.Weight);
         }
     }
 
@@ -212,21 +180,91 @@ public sealed class VennRenderer : MermaidRenderer
     protected override bool ShouldInvalidatePresenterMeasure(AvaloniaProperty property) =>
         property.Name is nameof(BaseRadius) or nameof(CenterX) or nameof(CenterY);
 
-    private Style CreateStyleSnapshot() =>
-        new(BaseRadius, CenterX, CenterY, SetLabelFontSize, UnionLabelFontSize, SetPalette);
-
-    private static IReadOnlyList<Point> ComputePositions(int count, Style style)
+    private PreparedVenn GetOrPrepare(MermaidPresenter presenter, VennDiagram diagram, Style style)
     {
-        var positions = new List<Point>(count);
+        var key = new CacheKey(diagram, presenter.FontFamily, style);
+        if (_preparedCache is { } cached && cached.Key == key)
+        {
+            return cached;
+        }
+
+        var positions = ComputePositions(diagram.Sets.Count, style);
+        var setPositions = new Dictionary<string, Point>(diagram.Sets.Count);
+        for (var i = 0; i < diagram.Sets.Count; i++)
+        {
+            setPositions[diagram.Sets[i].Id] = positions[i];
+        }
+
+        var centroid = new Point(positions.Average(point => point.X), positions.Average(point => point.Y));
+        var occupied = new List<Rect>();
+        var labels = new List<PlacedLabel>();
+        var area = new Rect(4, 4, Math.Max(0, style.CenterX * 2 - 8), Math.Max(0, style.CenterY * 2 - 8));
+
+        for (var i = 0; i < diagram.Sets.Count; i++)
+        {
+            var anchor = PushOutward(positions[i], centroid, diagram.Sets.Count == 1 ? 0 : style.BaseRadius * 0.55);
+            ReserveLabel(diagram.Sets[i].Label, anchor, style.BaseRadius * 1.15, style.SetLabelFontSize, FontWeight.SemiBold);
+        }
+
+        foreach (var union in diagram.Unions)
+        {
+            if (union.Label is not { Length: > 0 } label)
+            {
+                continue;
+            }
+
+            var members = union.SetIds.Where(setPositions.ContainsKey).Select(id => setPositions[id]).ToList();
+            if (members.Count == 0)
+            {
+                continue;
+            }
+
+            var anchor = new Point(members.Average(point => point.X), members.Average(point => point.Y));
+            if (members.Count < diagram.Sets.Count)
+            {
+                anchor = PushOutward(anchor, centroid, style.BaseRadius * 0.2);
+            }
+
+            ReserveLabel(label, anchor, style.BaseRadius * 0.9, style.UnionLabelFontSize, FontWeight.Medium);
+        }
+
+        var prepared = new PreparedVenn(key, positions, labels);
+        _preparedCache = prepared;
+        return prepared;
+
+        void ReserveLabel(string label, Point anchor, double maxWidth, double fontSize, FontWeight weight)
+        {
+            var text = MermaidTextRenderer.CreateFormattedText(presenter, label, fontSize, presenter.Foreground, TextAlignment.Center, weight);
+            text.MaxTextWidth = Math.Max(1, maxWidth);
+            text.MaxTextHeight = fontSize * 3;
+            text.Trimming = TextTrimming.WordEllipsis;
+            var bounds = MermaidLabelPlacement.Place(new Size(text.MaxTextWidth, text.Height), anchor, occupied, area);
+            occupied.Add(bounds);
+            labels.Add(new PlacedLabel(label, bounds, fontSize, weight));
+        }
+    }
+
+    private Style CreateStyleSnapshot() =>
+        new(
+            BaseRadius,
+            CenterX,
+            CenterY,
+            ResolveFontSize(Owner, SetLabelFontSizeProperty, SetLabelFontSize),
+            ResolveFontSize(Owner, UnionLabelFontSizeProperty, UnionLabelFontSize),
+            ResolvePalette(Owner, SetPaletteProperty, SetPalette));
+
+    private static Point[] ComputePositions(int count, Style style)
+    {
+        var positions = new Point[count];
         if (count == 1)
         {
-            positions.Add(new Point(style.CenterX, style.CenterY));
+            positions[0] = new Point(style.CenterX, style.CenterY);
         }
         else if (count == 2)
         {
             var offset = style.BaseRadius * TwoSetOffsetRatio;
-            positions.Add(new Point(style.CenterX - offset, style.CenterY));
-            positions.Add(new Point(style.CenterX + offset, style.CenterY));
+            positions[0] = new Point(style.CenterX - offset, style.CenterY);
+            positions[1] = new Point(style.CenterX + offset, style.CenterY);
         }
         else
         {
@@ -234,10 +272,9 @@ public sealed class VennRenderer : MermaidRenderer
             for (var i = 0; i < count; i++)
             {
                 var angle = (2 * Math.PI * i / count) - (Math.PI / 2);
-                positions.Add(
-                    new Point(
-                        style.CenterX + arrangeRadius * Math.Cos(angle),
-                        style.CenterY + arrangeRadius * Math.Sin(angle)));
+                positions[i] = new Point(
+                    style.CenterX + arrangeRadius * Math.Cos(angle),
+                    style.CenterY + arrangeRadius * Math.Sin(angle));
             }
         }
 
@@ -250,9 +287,4 @@ public sealed class VennRenderer : MermaidRenderer
         var length = Math.Sqrt(delta.X * delta.X + delta.Y * delta.Y);
         return length < 0.01 ? point : point + delta * (distance / length);
     }
-
-    private static Color GetPaletteColor(IReadOnlyList<Color> palette, int index) =>
-        palette.Count > 0 ? palette[index % palette.Count] : DefaultSetPalette[index % DefaultSetPalette.Count];
-
-    private static Color WithAlpha(Color color, byte alpha) => new(alpha, color.R, color.G, color.B);
 }

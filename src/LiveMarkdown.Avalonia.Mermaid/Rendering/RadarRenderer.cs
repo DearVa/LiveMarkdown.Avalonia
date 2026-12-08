@@ -14,11 +14,7 @@ namespace LiveMarkdown.Avalonia;
 /// </remarks>
 public sealed class RadarRenderer : MermaidRenderer
 {
-    private static readonly IReadOnlyList<Color> DefaultCurvePalette =
-    [
-        Color.Parse("#4e79a7"), Color.Parse("#f28e2b"), Color.Parse("#e15759"), Color.Parse("#76b7b2"),
-        Color.Parse("#59a14f"), Color.Parse("#edc948"), Color.Parse("#b07aa1"), Color.Parse("#ff9da7")
-    ];
+    private static readonly IReadOnlyList<Color> DefaultCurvePalette = MermaidPaintCache.DefaultDataPalette;
 
     // Mermaider's SVG renderer returns a small empty canvas when no axes are defined.
     private const double EmptyFallbackWidth = 200;
@@ -307,30 +303,64 @@ public sealed class RadarRenderer : MermaidRenderer
         IReadOnlyList<Color> CurvePalette
     );
 
+    private readonly record struct RadarLayoutMetrics(
+        bool HasTitle,
+        double CenterX,
+        double CenterY,
+        double LegendX,
+        double LegendTop,
+        double Width,
+        double Height
+    );
+
+    private readonly record struct CacheKey(RadarChart Chart, FontFamily? FontFamily, Style Style);
+
+    private sealed class PreparedRadar(CacheKey key, RadarLayoutMetrics metrics)
+    {
+        public CacheKey Key { get; } = key;
+        public RadarLayoutMetrics Metrics { get; } = metrics;
+        public StreamGeometry[]? GraticulePolygons { get; set; }
+        public (StreamGeometry Geometry, Point[] Points)[]? Curves { get; set; }
+    }
+
+    private PreparedRadar? _preparedCache;
+
     /// <summary>
     /// Calculates the desired size for the chart using this renderer part's current styled values.
     /// </summary>
-    public Size MeasureDiagram(RadarChart chart) => Measure(chart, CreateStyleSnapshot());
+    public Size MeasureDiagram(RadarChart chart)
+    {
+        if (chart.Axes.Count == 0)
+        {
+            return new Size(EmptyFallbackWidth, EmptyFallbackHeight);
+        }
+
+        var prepared = GetOrPrepare(Owner, chart, CreateStyleSnapshot());
+        return new Size(prepared.Metrics.Width, prepared.Metrics.Height);
+    }
 
     /// <summary>
     /// Draws a radar chart using this renderer part's current styled values.
     /// </summary>
     public void RenderDiagram(DrawingContext dc, MermaidPresenter presenter, RadarChart chart)
     {
-        var style = CreateStyleSnapshot();
         if (chart.Axes.Count == 0)
         {
             return;
         }
 
-        var metrics = CreateLayoutMetrics(chart, style);
+        var style = CreateStyleSnapshot();
+        var prepared = GetOrPrepare(presenter, chart, style);
+        var metrics = prepared.Metrics;
+        EnsureGeometries(prepared);
+
         if (metrics.HasTitle)
         {
             MermaidTextRenderer.DrawText(
                 dc,
                 presenter,
                 chart.Title!,
-                style.CenterX,
+                metrics.CenterX,
                 style.TitleY,
                 style.TitleFontSize,
                 presenter.Foreground,
@@ -339,17 +369,30 @@ public sealed class RadarRenderer : MermaidRenderer
                 FontWeight.Bold);
         }
 
-        DrawGraticule(dc, presenter, style, chart, metrics.CenterY);
-        DrawAxisLines(dc, presenter, style, chart, metrics.CenterY);
+        DrawGraticule(dc, presenter, style, chart, metrics, prepared.GraticulePolygons);
+        DrawAxisLines(dc, presenter, style, chart, metrics);
 
-        for (var i = 0; i < chart.Curves.Count; i++)
+        if (prepared.Curves is not null)
         {
-            DrawCurve(dc, style, chart, chart.Curves[i], metrics.CenterY, GetPaletteColor(style.CurvePalette, i));
+            for (var i = 0; i < prepared.Curves.Length; i++)
+            {
+                var color = MermaidPaintCache.GetPaletteColor(style.CurvePalette, i);
+                var (geom, pts) = prepared.Curves[i];
+                dc.DrawGeometry(
+                    MermaidPaintCache.GetBrush(color, CurveFillAlpha),
+                    MermaidPaintCache.GetPen(color, CurveStrokeThickness),
+                    geom);
+                var pointBrush = MermaidPaintCache.GetBrush(color);
+                foreach (var pt in pts)
+                {
+                    dc.DrawEllipse(pointBrush, null, pt, CurvePointRadius, CurvePointRadius);
+                }
+            }
         }
 
         if (chart is { ShowLegend: true, Curves.Count: > 0 })
         {
-            DrawLegend(dc, presenter, style, chart, metrics.LegendTop);
+            DrawLegend(dc, presenter, style, chart, metrics);
         }
     }
 
@@ -358,32 +401,152 @@ public sealed class RadarRenderer : MermaidRenderer
     {
         return property.Name is nameof(Radius) or nameof(CenterX) or nameof(LabelPadding) or nameof(TitleHeight) or
             nameof(ChartTopPadding) or nameof(RightPadding) or nameof(BottomPadding) or nameof(LegendWidth) or
-            nameof(LegendTopOffset) or nameof(LegendRowHeight) or nameof(TitleY) or nameof(TitleFontSize) or nameof(AxisLabelFontSize);
+            nameof(LegendTopOffset) or nameof(LegendRowHeight) or nameof(TitleY) or nameof(TitleFontSize) or nameof(AxisLabelFontSize) or
+            nameof(LegendFontSize);
     }
 
-    private static Size Measure(RadarChart chart, Style style)
+    private PreparedRadar GetOrPrepare(MermaidPresenter? presenter, RadarChart chart, Style style)
     {
-        if (chart.Axes.Count == 0)
+        var key = new CacheKey(chart, presenter?.FontFamily, style);
+        if (_preparedCache is { } cached && cached.Key == key)
         {
-            return new Size(EmptyFallbackWidth, EmptyFallbackHeight);
+            return cached;
         }
 
-        var metrics = CreateLayoutMetrics(chart, style);
-        return new Size(metrics.Width, metrics.Height);
+        var metrics = CreateLayoutMetrics(presenter, chart, style);
+        var prepared = new PreparedRadar(key, metrics);
+        _preparedCache = prepared;
+        return prepared;
     }
 
-    private static RadarLayoutMetrics CreateLayoutMetrics(RadarChart chart, Style style)
+    private static void EnsureGeometries(PreparedRadar prepared)
+    {
+        if (prepared.Curves is not null)
+        {
+            return;
+        }
+
+        var chart = prepared.Key.Chart;
+        var style = prepared.Key.Style;
+        var metrics = prepared.Metrics;
+        var ticks = Math.Max(1, chart.Ticks);
+        var axisCount = chart.Axes.Count;
+
+        if (chart.Graticule != RadarGraticule.Circle && axisCount >= 3)
+        {
+            var polys = new StreamGeometry[ticks];
+            for (var tick = 1; tick <= ticks; tick++)
+            {
+                var r = style.Radius * tick / ticks;
+                polys[tick - 1] = CreatePolygonGeometry(CreateRadarPoints(metrics.CenterX, metrics.CenterY, axisCount, r));
+            }
+
+            prepared.GraticulePolygons = polys;
+        }
+
+        var range = chart.Max - chart.Min;
+        if (range <= 0 || axisCount == 0)
+        {
+            prepared.Curves = [];
+            return;
+        }
+
+        var curves = new (StreamGeometry, Point[])[chart.Curves.Count];
+        for (var ci = 0; ci < chart.Curves.Count; ci++)
+        {
+            var curve = chart.Curves[ci];
+            var pts = new Point[axisCount];
+            for (var i = 0; i < axisCount; i++)
+            {
+                var value = i < curve.Values.Count ? curve.Values[i] : 0;
+                var normalized = Math.Clamp((value - chart.Min) / range, 0, 1);
+                var radius = style.Radius * normalized;
+                var angle = AngleFor(i, axisCount);
+                pts[i] = new Point(metrics.CenterX + radius * Math.Cos(angle), metrics.CenterY + radius * Math.Sin(angle));
+            }
+
+            curves[ci] = (CreatePolygonGeometry(pts), pts);
+        }
+
+        prepared.Curves = curves;
+    }
+
+    private static StreamGeometry CreatePolygonGeometry(Point[] points)
+    {
+        var geom = new StreamGeometry();
+        if (points.Length < 3)
+        {
+            return geom;
+        }
+
+        using var ctx = geom.Open();
+        ctx.BeginFigure(points[0], isFilled: true);
+        for (var i = 1; i < points.Length; i++)
+        {
+            ctx.LineTo(points[i]);
+        }
+
+        ctx.EndFigure(isClosed: true);
+        return geom;
+    }
+
+    private static RadarLayoutMetrics CreateLayoutMetrics(MermaidPresenter? presenter, RadarChart chart, Style style)
     {
         var hasTitle = chart.Title is { Length: > 0 };
-        // Axis captions extend above the circle. Reserve that band below the title.
         var titleBottom = style.TitleY + style.TitleFontSize / 2;
         var titleOffset = hasTitle ? Math.Max(style.TitleHeight, titleBottom + style.AxisLabelFontSize + 12) : 0;
         var centerY = titleOffset + style.ChartTopPadding + style.Radius;
-        var legendWidth = chart is { ShowLegend: true, Curves.Count: > 0 } ? style.LegendWidth : 0;
-        var width = style.CenterX + style.Radius + style.LabelPadding + style.RightPadding + legendWidth;
+
+        var leftOverflow = 0.0;
+        var rightLabelReach = 0.0;
+        var axisCount = chart.Axes.Count;
+        for (var i = 0; i < axisCount; i++)
+        {
+            var angle = AngleFor(i, axisCount);
+            var cos = Math.Cos(angle);
+            var labelWidth = MermaidTextRenderer.MeasureText(presenter, chart.Axes[i].Label, style.AxisLabelFontSize).Width;
+            var offsetX = (style.Radius + style.LabelPadding) * cos;
+            if (Math.Abs(cos) < 0.1)
+            {
+                leftOverflow = Math.Max(leftOverflow, labelWidth / 2 - style.CenterX + 8);
+                rightLabelReach = Math.Max(rightLabelReach, labelWidth / 2);
+            }
+            else if (cos < 0)
+            {
+                var leftEdge = style.CenterX + offsetX - labelWidth;
+                if (leftEdge < 8)
+                {
+                    leftOverflow = Math.Max(leftOverflow, 8 - leftEdge);
+                }
+            }
+            else
+            {
+                rightLabelReach = Math.Max(rightLabelReach, offsetX + labelWidth - style.Radius - style.LabelPadding);
+            }
+        }
+
+        var centerX = style.CenterX + leftOverflow;
+        var rightExtend = Math.Max(style.RightPadding, rightLabelReach + 24);
+
+        var maxLegendW = 0.0;
+        var hasLegend = chart is { ShowLegend: true, Curves.Count: > 0 };
+        if (hasLegend)
+        {
+            maxLegendW = style.LegendWidth;
+            foreach (var curve in chart.Curves)
+            {
+                var w = MermaidTextRenderer.MeasureText(presenter, curve.Label, style.LegendFontSize).Width;
+                maxLegendW = Math.Max(maxLegendW, style.LegendSwatchSize + style.LegendTextOffset + w + 16);
+            }
+        }
+
+        var legendX = centerX + style.Radius + style.LabelPadding + rightExtend - 10;
+        var width = hasLegend
+            ? legendX + maxLegendW
+            : centerX + style.Radius + style.LabelPadding + rightExtend;
         var height = centerY + style.Radius + style.LabelPadding + style.BottomPadding;
         var legendTop = titleOffset + style.LegendTopOffset;
-        return new RadarLayoutMetrics(hasTitle, centerY, legendTop, width, height);
+        return new RadarLayoutMetrics(hasTitle, centerX, centerY, legendX, legendTop, width, height);
     }
 
     private Style CreateStyleSnapshot() =>
@@ -401,42 +564,56 @@ public sealed class RadarRenderer : MermaidRenderer
             LegendSwatchSize,
             LegendRowHeight,
             LegendTextOffset,
-            TitleFontSize,
-            AxisLabelFontSize,
-            LegendFontSize,
-            CurvePalette);
+            ResolveFontSize(Owner, TitleFontSizeProperty, TitleFontSize),
+            ResolveFontSize(Owner, AxisLabelFontSizeProperty, AxisLabelFontSize),
+            ResolveFontSize(Owner, LegendFontSizeProperty, LegendFontSize),
+            ResolvePalette(Owner, CurvePaletteProperty, CurvePalette));
 
-    private static void DrawGraticule(DrawingContext dc, MermaidPresenter presenter, Style style, RadarChart chart, double centerY)
+    private static void DrawGraticule(
+        DrawingContext dc,
+        MermaidPresenter presenter,
+        Style style,
+        RadarChart chart,
+        RadarLayoutMetrics metrics,
+        StreamGeometry[]? polygons)
     {
         var ticks = Math.Max(1, chart.Ticks);
         var pen = CreateGridPen(presenter);
-        for (var tick = 1; tick <= ticks; tick++)
+        if (chart.Graticule == RadarGraticule.Circle || polygons is null)
         {
-            var radius = style.Radius * tick / ticks;
-            if (chart.Graticule == RadarGraticule.Circle)
+            for (var tick = 1; tick <= ticks; tick++)
             {
-                dc.DrawEllipse(null, pen, new Point(style.CenterX, centerY), radius, radius);
+                var radius = style.Radius * tick / ticks;
+                dc.DrawEllipse(null, pen, new Point(metrics.CenterX, metrics.CenterY), radius, radius);
             }
-            else
+        }
+        else
+        {
+            foreach (var poly in polygons)
             {
-                MermaidDrawingHelpers.DrawPolygon(dc, null, pen, CreateRadarPoints(style, chart.Axes.Count, centerY, radius));
+                dc.DrawGeometry(null, pen, poly);
             }
         }
     }
 
-    private static void DrawAxisLines(DrawingContext dc, MermaidPresenter presenter, Style style, RadarChart chart, double centerY)
+    private static void DrawAxisLines(
+        DrawingContext dc,
+        MermaidPresenter presenter,
+        Style style,
+        RadarChart chart,
+        RadarLayoutMetrics metrics)
     {
         var pen = CreateGridPen(presenter);
         var axisCount = chart.Axes.Count;
         for (var i = 0; i < axisCount; i++)
         {
             var angle = AngleFor(i, axisCount);
-            var tip = new Point(style.CenterX + style.Radius * Math.Cos(angle), centerY + style.Radius * Math.Sin(angle));
-            dc.DrawLine(pen, new Point(style.CenterX, centerY), tip);
+            var tip = new Point(metrics.CenterX + style.Radius * Math.Cos(angle), metrics.CenterY + style.Radius * Math.Sin(angle));
+            dc.DrawLine(pen, new Point(metrics.CenterX, metrics.CenterY), tip);
 
             var labelRadius = style.Radius + style.LabelPadding;
-            var lx = style.CenterX + labelRadius * Math.Cos(angle);
-            var ly = centerY + labelRadius * Math.Sin(angle);
+            var lx = metrics.CenterX + labelRadius * Math.Cos(angle);
+            var ly = metrics.CenterY + labelRadius * Math.Sin(angle);
             var alignment = Math.Abs(Math.Cos(angle)) < 0.1 ? TextAlignment.Center
                 : Math.Cos(angle) > 0 ? TextAlignment.Left : TextAlignment.Right;
 
@@ -453,50 +630,23 @@ public sealed class RadarRenderer : MermaidRenderer
         }
     }
 
-    private static void DrawCurve(DrawingContext dc, Style style, RadarChart chart, RadarCurve curve, double centerY, Color color)
+    private static void DrawLegend(
+        DrawingContext dc,
+        MermaidPresenter presenter,
+        Style style,
+        RadarChart chart,
+        RadarLayoutMetrics metrics)
     {
-        var range = chart.Max - chart.Min;
-        if (range <= 0 || chart.Axes.Count == 0)
-        {
-            return;
-        }
-
-        var points = new Point[chart.Axes.Count];
-        for (var i = 0; i < points.Length; i++)
-        {
-            var value = i < curve.Values.Count ? curve.Values[i] : 0;
-            var normalized = Math.Clamp((value - chart.Min) / range, 0, 1);
-            var radius = style.Radius * normalized;
-            var angle = AngleFor(i, points.Length);
-            points[i] = new Point(style.CenterX + radius * Math.Cos(angle), centerY + radius * Math.Sin(angle));
-        }
-
-        MermaidDrawingHelpers.DrawPolygon(
-            dc,
-            new SolidColorBrush(WithAlpha(color, CurveFillAlpha)),
-            new Pen(new SolidColorBrush(color), CurveStrokeThickness),
-            points);
-
-        var fill = new SolidColorBrush(color);
-        foreach (var point in points)
-        {
-            dc.DrawEllipse(fill, null, point, CurvePointRadius, CurvePointRadius);
-        }
-    }
-
-    private static void DrawLegend(DrawingContext dc, MermaidPresenter presenter, Style style, RadarChart chart, double legendTop)
-    {
-        var legendX = style.CenterX + style.Radius + style.LabelPadding + 50;
         for (var i = 0; i < chart.Curves.Count; i++)
         {
             var curve = chart.Curves[i];
-            var color = GetPaletteColor(style.CurvePalette, i);
-            var y = legendTop + i * style.LegendRowHeight;
+            var color = MermaidPaintCache.GetPaletteColor(style.CurvePalette, i);
+            var y = metrics.LegendTop + i * style.LegendRowHeight;
 
             dc.DrawRectangle(
-                new SolidColorBrush(color),
+                MermaidPaintCache.GetBrush(color),
                 null,
-                new Rect(legendX, y, style.LegendSwatchSize, style.LegendSwatchSize),
+                new Rect(metrics.LegendX, y, style.LegendSwatchSize, style.LegendSwatchSize),
                 LegendSwatchCornerRadius,
                 LegendSwatchCornerRadius);
 
@@ -504,7 +654,7 @@ public sealed class RadarRenderer : MermaidRenderer
                 dc,
                 presenter,
                 curve.Label,
-                legendX + style.LegendSwatchSize + style.LegendTextOffset,
+                metrics.LegendX + style.LegendSwatchSize + style.LegendTextOffset,
                 y + style.LegendSwatchSize / 2,
                 style.LegendFontSize,
                 presenter.Foreground,
@@ -513,30 +663,22 @@ public sealed class RadarRenderer : MermaidRenderer
         }
     }
 
-    private static Point[] CreateRadarPoints(Style style, int count, double centerY, double radius)
+    private static Point[] CreateRadarPoints(double centerX, double centerY, int count, double radius)
     {
         var points = new Point[count];
         for (var i = 0; i < count; i++)
         {
             var angle = AngleFor(i, count);
-            points[i] = new Point(style.CenterX + radius * Math.Cos(angle), centerY + radius * Math.Sin(angle));
+            points[i] = new Point(centerX + radius * Math.Cos(angle), centerY + radius * Math.Sin(angle));
         }
 
         return points;
     }
 
-    private static Pen CreateGridPen(MermaidPresenter presenter) =>
-        new(new SolidColorBrush(WithAlpha(GetBrushColor(presenter.LineStroke, Colors.Gray), GridAlpha)), GridStrokeThickness);
-
-    private static Color GetPaletteColor(IReadOnlyList<Color> palette, int index) =>
-        palette.Count > 0 ? palette[index % palette.Count] : DefaultCurvePalette[index % DefaultCurvePalette.Count];
-
-    private static Color GetBrushColor(IBrush? brush, Color fallback) =>
-        brush is ISolidColorBrush solid ? solid.Color : fallback;
-
-    private static Color WithAlpha(Color color, byte alpha) => new(alpha, color.R, color.G, color.B);
+    private static IPen CreateGridPen(MermaidPresenter presenter) =>
+        MermaidPaintCache.GetPen(
+            MermaidPaintCache.WithAlpha(MermaidPaintCache.GetBrushColor(presenter.LineStroke, Colors.Gray), GridAlpha),
+            GridStrokeThickness);
 
     private static double AngleFor(int index, int count) => (2 * Math.PI * index / count) - (Math.PI / 2);
-
-    private readonly record struct RadarLayoutMetrics(bool HasTitle, double CenterY, double LegendTop, double Width, double Height);
 }

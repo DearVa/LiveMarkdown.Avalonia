@@ -223,6 +223,9 @@ public class DefaultRenderer : MermaidRenderer
             DrawNote(dc, presenter, note);
     }
 
+    /// <summary>
+    /// Resolves the corner radius applied to flowchart and state diagram edges.
+    /// </summary>
     public double GetEffectiveEdgeCornerRadius(MermaidRenderOptions? options)
     {
         if (options?.RoundedEdges == false && !IsSet(EdgeCornerRadiusProperty))
@@ -261,21 +264,37 @@ public class DefaultRenderer : MermaidRenderer
     private static void DrawGroupHeader(DrawingContext dc, MermaidPresenter presenter, Style style, PreparedPositionedGroup preparedGroup)
     {
         var group = preparedGroup.Group;
-        var headerHeight = presenter.GroupHeaderFontSize + 16;
+        var headerHeight = Math.Min(group.Height, presenter.GroupHeaderFontSize + 16);
+        var groupRect = new Rect(group.X, group.Y, group.Width, group.Height);
         var rect = new Rect(group.X, group.Y, group.Width, headerHeight);
 
-        dc.DrawRectangle(presenter.GroupHeaderFill, presenter.GroupPen, rect, style.GroupCornerRadius, style.GroupCornerRadius);
+        using (dc.PushClip(new RoundedRect(groupRect, style.GroupCornerRadius, style.GroupCornerRadius)))
+        {
+            dc.DrawRectangle(presenter.GroupHeaderFill, presenter.GroupPen, rect);
 
-        MermaidTextRenderer.DrawInlineText(
-            dc,
-            presenter,
-            preparedGroup.LabelLayout,
-            group.X + 12,
-            group.Y + headerHeight / 2.0,
-            presenter.GroupHeaderFontSize,
-            presenter.SecondaryForeground,
-            TextAlignment.Left,
-            centerVertically: true);
+            var textX = group.X + 12;
+            var maxTextWidth = Math.Max(1, group.Width - 24);
+            var ft = MermaidTextRenderer.CreateFormattedText(
+                presenter,
+                preparedGroup.LabelLayout,
+                presenter.GroupHeaderFontSize,
+                presenter.SecondaryForeground,
+                TextAlignment.Left);
+            if (ft.Width > maxTextWidth)
+            {
+                ft.MaxTextWidth = maxTextWidth;
+                ft.MaxTextHeight = Math.Max(1, headerHeight - 4);
+                ft.Trimming = TextTrimming.CharacterEllipsis;
+            }
+
+            MermaidTextRenderer.DrawFormattedText(
+                dc,
+                ft,
+                textX,
+                group.Y + headerHeight / 2.0,
+                TextAlignment.Left,
+                centerVertically: true);
+        }
 
         foreach (var child in preparedGroup.Children)
             DrawGroupHeader(dc, presenter, style, child);
@@ -377,10 +396,13 @@ public class DefaultRenderer : MermaidRenderer
                 dc.DrawEllipse(fill, stroke, new AvaloniaPoint(cx, cy), outerR, outerR);
                 dc.DrawEllipse(fill, stroke, new AvaloniaPoint(cx, cy), outerR - 5, outerR - 5);
                 break;
-            case NodeShape.Subroutine when stroke is not null:
+            case NodeShape.Subroutine:
                 dc.DrawRectangle(fill, stroke, new Rect(x, y, w, h), style.RectangleCornerRadius, style.RectangleCornerRadius);
-                dc.DrawLine(stroke, new AvaloniaPoint(x + style.SubroutineInset, y), new AvaloniaPoint(x + style.SubroutineInset, y + h));
-                dc.DrawLine(stroke, new AvaloniaPoint(x + w - style.SubroutineInset, y), new AvaloniaPoint(x + w - style.SubroutineInset, y + h));
+                if (stroke is not null)
+                {
+                    dc.DrawLine(stroke, new AvaloniaPoint(x + style.SubroutineInset, y), new AvaloniaPoint(x + style.SubroutineInset, y + h));
+                    dc.DrawLine(stroke, new AvaloniaPoint(x + w - style.SubroutineInset, y), new AvaloniaPoint(x + w - style.SubroutineInset, y + h));
+                }
                 break;
             case NodeShape.Hexagon:
                 var hexInset = h / 4;
@@ -396,14 +418,7 @@ public class DefaultRenderer : MermaidRenderer
                     new AvaloniaPoint(x, y + h / 2));
                 break;
             case NodeShape.Cylinder:
-                var ry = style.CylinderCapRadius;
-                var bodyTop = y + ry;
-                var bodyH = h - 2 * ry;
-                dc.DrawRectangle(fill, null, new Rect(x, bodyTop, w, bodyH));
-                if (stroke is not null) dc.DrawLine(stroke, new AvaloniaPoint(x, bodyTop), new AvaloniaPoint(x, bodyTop + bodyH));
-                if (stroke is not null) dc.DrawLine(stroke, new AvaloniaPoint(x + w, bodyTop), new AvaloniaPoint(x + w, bodyTop + bodyH));
-                dc.DrawEllipse(fill, stroke, new AvaloniaPoint(x + w / 2, y + h - ry), w / 2, ry); // Bottom
-                dc.DrawEllipse(fill, stroke, new AvaloniaPoint(x + w / 2, bodyTop), w / 2, ry); // Top
+                MermaidDrawingHelpers.DrawCylinder(dc, fill, stroke, x, y, w, h, style.CylinderCapRadius);
                 break;
             case NodeShape.Asymmetric:
                 MermaidDrawingHelpers.DrawPolygon(
@@ -517,6 +532,10 @@ public class DefaultRenderer : MermaidRenderer
         var colorStr = node.InlineStyle?.GetValueOrDefault("color");
         var textBrush = presenter.GetCachedBrush(colorStr, presenter.Foreground);
 
+        var maxWidth = node.Shape is NodeShape.Rectangle or NodeShape.Rounded or NodeShape.Stadium or NodeShape.Subroutine or NodeShape.Asymmetric
+            ? Math.Max(1, node.Width - 8)
+            : double.PositiveInfinity;
+
         MermaidTextRenderer.DrawInlineText(
             dc,
             presenter,
@@ -526,6 +545,7 @@ public class DefaultRenderer : MermaidRenderer
             presenter.NodeLabelFontSize,
             textBrush,
             TextAlignment.Center,
-            centerVertically: true);
+            centerVertically: true,
+            maxWidth: maxWidth);
     }
 }

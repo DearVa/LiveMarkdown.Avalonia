@@ -1,7 +1,9 @@
 using Avalonia;
+using Mermaider;
 using Mermaider.Layout;
 using Mermaider.Models;
 using Mermaider.Parsing;
+using Mermaider.Rendering;
 using MermaidDiagramType = Mermaider.Models.DiagramType;
 using MermaidRenderOptions = Mermaider.Models.RenderOptions;
 
@@ -89,15 +91,51 @@ public sealed class MermaidDocument
         MermaidInput? input = null;
         try
         {
+            var limits = options?.Limits ?? ResourceLimits.Default;
+            ResourceGuard.CheckInputLength(text, limits);
+
             input = MermaidInputPreprocessor.Process(text);
             if (input.Lines.Length == 0)
             {
                 return Empty;
             }
 
+            ResourceGuard.CheckLines(input.Lines, limits);
+            ResourceGuard.CheckLineLength(input.Lines, limits);
+
+            var diagramType = DiagramDetector.Detect(input.CleanedText.AsSpan());
+            var allowedDiagrams = options?.AllowedDiagrams ?? DiagramTypes.All;
+            if ((allowedDiagrams & diagramType.ToFlag()) == 0)
+            {
+                throw new MermaidParseException(
+                    $"Diagram type '{diagramType}' is not in the allowed set. Adjust RenderOptions.AllowedDiagrams to include it.");
+            }
+
             if (options?.Strict is { } strict)
             {
                 var violations = new List<StrictStylingViolation>();
+
+                if (input.Metadata.Theme is { Length: > 0 } || input.Metadata.ThemeVariables is not null)
+                {
+                    const string themeMsg =
+                        "Strict mode: source-authored 'theme' / 'themeVariables' overrides are not allowed. " +
+                        "Styling is controlled by the host design system; remove the %%{init}%% theme directive " +
+                        "or frontmatter 'theme:' key.";
+
+                    if (strict.Mode == StrictStylingMode.Block)
+                    {
+                        throw new MermaidParseException(themeMsg);
+                    }
+
+                    violations.Add(new StrictStylingViolation
+                    {
+                        Kind = StrictStylingViolationKind.ThemeOverride,
+                        Message = themeMsg,
+                        Line = 0,
+                        Source = input.Metadata.Theme ?? "(themeVariables)"
+                    });
+                }
+
                 StrictStylingValidator.Validate(input.Lines, strict, violations);
                 if (violations.Count > 0)
                 {
@@ -105,26 +143,43 @@ public sealed class MermaidDocument
                 }
             }
 
-            var diagramType = DiagramDetector.Detect(input.CleanedText.AsSpan());
+            var strictParse = options?.ParseMode != ParseMode.Lenient;
             Size baseSize = default;
             object diagram = diagramType switch
             {
-                MermaidDiagramType.Sequence => LayoutSequence(input, out baseSize),
-                MermaidDiagramType.Class => LayoutClass(input, options, out baseSize),
-                MermaidDiagramType.Er => LayoutEr(input, options, out baseSize),
-                MermaidDiagramType.Pie => PieParser.Parse(input.Lines),
-                MermaidDiagramType.Quadrant => QuadrantParser.Parse(input.Lines),
-                MermaidDiagramType.Timeline => TimelineParser.Parse(input.Lines),
-                MermaidDiagramType.GitGraph => GitGraphParser.Parse(input.Lines),
-                MermaidDiagramType.Radar => RadarParser.Parse(input.Lines),
-                MermaidDiagramType.Treemap => TreemapParser.Parse(input.PreserveIndentLines),
-                MermaidDiagramType.Venn => VennParser.Parse(input.Lines),
-                MermaidDiagramType.Flowchart => LayoutFlowchart(input, options, out baseSize),
-                MermaidDiagramType.State => LayoutState(input, options, out baseSize),
+                MermaidDiagramType.Sequence => LayoutSequence(input, strictParse, limits, out baseSize),
+                MermaidDiagramType.Class => LayoutClass(input, options, strictParse, limits, out baseSize),
+                MermaidDiagramType.Er => LayoutEr(input, options, strictParse, limits, out baseSize),
+                MermaidDiagramType.Pie => PieParser.Parse(input.Lines, strictParse),
+                MermaidDiagramType.Quadrant => QuadrantParser.Parse(input.Lines, strictParse),
+                MermaidDiagramType.Timeline => TimelineParser.Parse(input.Lines, strictParse),
+                MermaidDiagramType.GitGraph => GitGraphParser.Parse(input.Lines, strictParse),
+                MermaidDiagramType.Radar => RadarParser.Parse(input.Lines, strictParse),
+                MermaidDiagramType.Treemap => TreemapParser.Parse(input.PreserveIndentLines, strictParse),
+                MermaidDiagramType.Venn => ParseVenn(input, strictParse, limits),
+                MermaidDiagramType.Gantt => GanttParser.Parse(input.Lines, strictParse),
+                MermaidDiagramType.Mindmap => MindmapParser.Parse(input.PreserveIndentLines, strictParse),
+                MermaidDiagramType.XyChart => XyChartParser.Parse(input.Lines, strictParse),
+                MermaidDiagramType.Kanban => KanbanParser.Parse(input.PreserveIndentLines, strictParse),
+                MermaidDiagramType.Journey => JourneyParser.Parse(input.Lines, strictParse),
+                MermaidDiagramType.Requirement => RequirementParser.Parse(input.Lines, strictParse),
+                MermaidDiagramType.C4 => C4Parser.Parse(input.Lines, strictParse),
+                MermaidDiagramType.Architecture => LayoutArchitecture(input, strictParse, limits, out baseSize),
+                MermaidDiagramType.Block => BlockParser.Parse(input.Lines, strictParse),
+                MermaidDiagramType.Sankey => SankeyParser.Parse(input.Lines, strictParse),
+                MermaidDiagramType.Packet => PacketParser.Parse(input.Lines, strictParse),
+                MermaidDiagramType.TreeView => TreeViewParser.Parse(input.PreserveIndentLines, strictParse),
+                MermaidDiagramType.Flowchart => LayoutFlowchart(input, options, strictParse, limits, out baseSize),
+                MermaidDiagramType.State => LayoutState(input, options, strictParse, limits, out baseSize),
                 _ => throw new NotSupportedException($"Diagram type '{diagramType}' is not supported by the native Mermaid presenter yet.")
             };
 
             return new MermaidDocument(text, diagramType, diagram, null, input, baseSize);
+        }
+        catch (MermaidParseException ex)
+        {
+            var located = ParseDiagnostics.Locate(ex, text);
+            return new MermaidDocument(text, null, null, located, input, default);
         }
         catch (Exception ex)
         {
@@ -132,41 +187,87 @@ public sealed class MermaidDocument
         }
     }
 
-    private static PositionedSequenceDiagram LayoutSequence(MermaidInput input, out Size size)
+    private static VennDiagram ParseVenn(MermaidInput input, bool strictParse, ResourceLimits limits)
     {
-        var diagram = SequenceLayout.Layout(SequenceParser.Parse(input.Lines));
+        var diagram = VennParser.Parse(input.Lines, strictParse);
+        ResourceGuard.CheckElements(diagram.Sets.Count + diagram.Unions.Count, limits);
+        return diagram;
+    }
+
+    private static PositionedSequenceDiagram LayoutSequence(MermaidInput input, bool strictParse, ResourceLimits limits, out Size size)
+    {
+        var parsed = SequenceParser.Parse(input.Lines, strictParse);
+        ResourceGuard.CheckElements(parsed.Actors.Count + parsed.Messages.Count + parsed.Notes.Count, limits);
+        var diagram = SequenceLayout.Layout(parsed);
         size = new Size(diagram.Width, diagram.Height);
         return diagram;
     }
 
-    private static PositionedClassDiagram LayoutClass(MermaidInput input, MermaidRenderOptions? options, out Size size)
+    private static PositionedClassDiagram LayoutClass(
+        MermaidInput input,
+        MermaidRenderOptions? options,
+        bool strictParse,
+        ResourceLimits limits,
+        out Size size)
     {
+        var parsed = ClassParser.Parse(input.Lines, strictParse);
+        ResourceGuard.CheckElements(parsed.Classes.Count + parsed.Relationships.Count, limits);
         var provider = options?.LayoutProvider ?? Mermaider.MermaidRenderer.LayoutProvider;
-        var diagram = provider.LayoutClass(ClassParser.Parse(input.Lines));
+        var diagram = provider.LayoutClass(parsed);
         size = new Size(diagram.Width, diagram.Height);
         return diagram;
     }
 
-    private static PositionedErDiagram LayoutEr(MermaidInput input, MermaidRenderOptions? options, out Size size)
+    private static PositionedErDiagram LayoutEr(
+        MermaidInput input,
+        MermaidRenderOptions? options,
+        bool strictParse,
+        ResourceLimits limits,
+        out Size size)
     {
+        var parsed = ErParser.Parse(input.Lines, strictParse);
+        ResourceGuard.CheckElements(parsed.Entities.Count + parsed.Relationships.Count, limits);
         var provider = options?.LayoutProvider ?? Mermaider.MermaidRenderer.LayoutProvider;
-        var diagram = provider.LayoutEr(ErParser.Parse(input.Lines));
+        var diagram = provider.LayoutEr(parsed);
         size = new Size(diagram.Width, diagram.Height);
         return diagram;
     }
 
-    private static PreparedPositionedGraph LayoutFlowchart(MermaidInput input, MermaidRenderOptions? options, out Size size)
+    private static PositionedArchitectureDiagram LayoutArchitecture(MermaidInput input, bool strictParse, ResourceLimits limits, out Size size)
     {
+        var parsed = ArchitectureParser.Parse(input.Lines, strictParse);
+        ResourceGuard.CheckElements(parsed.Services.Count + parsed.Groups.Count + parsed.Edges.Count + parsed.Junctions.Count, limits);
+        var diagram = ArchitectureLayout.Layout(parsed);
+        size = new Size(diagram.Width, diagram.Height);
+        return diagram;
+    }
+
+    private static PreparedPositionedGraph LayoutFlowchart(
+        MermaidInput input,
+        MermaidRenderOptions? options,
+        bool strictParse,
+        ResourceLimits limits,
+        out Size size)
+    {
+        var parsed = FlowchartParser.Parse(input.Lines, strictParse);
+        ResourceGuard.CheckElements(parsed.Nodes.Count + parsed.Edges.Count, limits);
         var provider = options?.LayoutProvider ?? Mermaider.MermaidRenderer.LayoutProvider;
-        var diagram = provider.LayoutFlowchart(FlowchartParser.Parse(input.Lines), options, options?.Strict);
+        var diagram = provider.LayoutFlowchart(parsed, options, options?.Strict);
         size = new Size(diagram.Width - diagram.MinX, diagram.Height);
         return PreparedPositionedGraph.Prepare(diagram);
     }
 
-    private static PreparedPositionedGraph LayoutState(MermaidInput input, MermaidRenderOptions? options, out Size size)
+    private static PreparedPositionedGraph LayoutState(
+        MermaidInput input,
+        MermaidRenderOptions? options,
+        bool strictParse,
+        ResourceLimits limits,
+        out Size size)
     {
+        var parsed = StateParser.Parse(input.Lines, strictParse);
+        ResourceGuard.CheckElements(parsed.Nodes.Count + parsed.Edges.Count, limits);
         var provider = options?.LayoutProvider ?? Mermaider.MermaidRenderer.LayoutProvider;
-        var diagram = provider.LayoutFlowchart(StateParser.Parse(input.Lines), options, options?.Strict);
+        var diagram = provider.LayoutFlowchart(parsed, options, options?.Strict);
         size = new Size(diagram.Width - diagram.MinX, diagram.Height);
         return PreparedPositionedGraph.Prepare(diagram);
     }
