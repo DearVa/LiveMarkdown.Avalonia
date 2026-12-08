@@ -2,7 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
 using Avalonia.Media.Imaging;
-using Lucide.Avalonia;
+using Tabler.Avalonia;
 
 namespace LiveMarkdown.Avalonia.Demo.Links.Preview;
 
@@ -74,14 +74,14 @@ internal sealed class LinkPreviewIcons : IDisposable
 
     public void Dispose() => _registration.Dispose();
 
-    private static LucideIconKind FileKind(string path)
+    private static TablerIconKind FileKind(string path)
     {
         return Path.GetExtension(path).ToLowerInvariant() switch
         {
-            ".txt" or ".md" or ".log" or ".pdf" => LucideIconKind.FileText,
-            ".cmd" or ".ps1" or ".sh" => LucideIconKind.FileCode,
-            ".png" or ".jpg" or ".webp" or ".gif" => LucideIconKind.FileImage,
-            _ => LucideIconKind.File,
+            ".txt" or ".md" or ".log" or ".pdf" => TablerIconKind.FileText,
+            ".cmd" or ".ps1" or ".sh" => TablerIconKind.FileCode,
+            ".png" or ".jpg" or ".webp" or ".gif" => TablerIconKind.Photo,
+            _ => TablerIconKind.File,
         };
     }
 
@@ -103,9 +103,9 @@ internal sealed class LinkPreviewIcons : IDisposable
         {
             Dispose();
             Target = target;
-            _holder.Children.Add(new LucideIcon
+            _holder.Children.Add(new TablerIcon
             {
-                Kind = target.Kind == DemoLinkKind.Web ? LucideIconKind.Globe : FileKind(target.Address),
+                Kind = target.Kind == DemoLinkKind.Web ? TablerIconKind.Globe : FileKind(target.Address),
                 Size = 13,
                 Opacity = 0.75,
             });

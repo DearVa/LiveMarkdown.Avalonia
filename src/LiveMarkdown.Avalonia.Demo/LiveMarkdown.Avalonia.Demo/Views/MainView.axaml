@@ -52,7 +52,7 @@
                   Classes="Ghost Compact Uniform" VerticalAlignment="Center"
                   IsChecked="{Binding IsSearchOpen, Mode=TwoWay}"
                   ToolTip.Tip="Find in rendered text (Ctrl+F)">
-                  <LucideIcon
+                  <TablerIcon
                     Kind="Search" Size="16"/>
                 </ToggleButton>
 
@@ -249,15 +249,15 @@
                         Classes="Ghost Compact Uniform" VerticalAlignment="Center"
                         IsChecked="{Binding SearchWholeWord, Mode=TwoWay}"
                         ToolTip.Tip="Whole word">
-                        <LucideIcon
-                          Kind="WholeWord" Size="14"/>
+                        <TablerIcon
+                          Kind="World" Size="14"/>
                       </ToggleButton>
                       <ToggleButton
                         Classes="Ghost Compact Uniform" VerticalAlignment="Center"
                         IsChecked="{Binding SearchMatchCase, Mode=TwoWay}"
                         ToolTip.Tip="Match case">
-                        <LucideIcon
-                          Kind="CaseSensitive" Size="14"/>
+                        <TablerIcon
+                          Kind="LetterCase" Size="14"/>
                       </ToggleButton>
                     </UniformGrid>
                   </TextBox.InnerRightContent>
@@ -272,7 +272,7 @@
                   Command="{Binding PreviousSearchResultCommand}"
                   IsEnabled="{Binding HasSearchMatches}"
                   ToolTip.Tip="Previous result (Shift+Enter)">
-                  <LucideIcon
+                  <TablerIcon
                     Kind="ChevronUp" Size="16"/>
                 </Button>
                 <Button
@@ -280,14 +280,14 @@
                   Command="{Binding NextSearchResultCommand}"
                   IsEnabled="{Binding HasSearchMatches}"
                   ToolTip.Tip="Next result (Enter)">
-                  <LucideIcon
+                  <TablerIcon
                     Kind="ChevronDown" Size="16"/>
                 </Button>
                 <Button
                   Classes="Ghost Compact Uniform" Grid.Column="4"
                   Command="{Binding CloseSearchCommand}"
                   ToolTip.Tip="Close (Esc)">
-                  <LucideIcon
+                  <TablerIcon
                     Kind="X" Size="16"/>
                 </Button>
               </Grid>

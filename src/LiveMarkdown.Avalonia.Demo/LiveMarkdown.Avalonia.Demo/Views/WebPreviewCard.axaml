@@ -22,7 +22,7 @@
             <Panel
               Width="18" Height="18"
               VerticalAlignment="Center">
-              <LucideIcon
+              <TablerIcon
                 x:Name="DefaultIcon" Kind="Globe"
                 Size="16"/>
               <Image

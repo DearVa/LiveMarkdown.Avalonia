@@ -3,7 +3,7 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <AvaloniaVersion>12.0.0</AvaloniaVersion>
     <!-- Keep published libraries on 12.0.0; demo diagnostics and ShadUI need a newer host. -->
-    <AvaloniaVersion Condition="$([System.String]::Copy('$(MSBuildProjectName)').StartsWith('LiveMarkdown.Avalonia.Demo')) Or '$(MSBuildProjectName)' == 'ShadUI'">12.1.6</AvaloniaVersion>
+    <AvaloniaVersion Condition="$([System.String]::Copy('$(MSBuildProjectName)').StartsWith('LiveMarkdown.Avalonia.Demo')) Or '$(MSBuildProjectName)' == 'ShadUI' Or '$(MSBuildProjectName)' == 'Tabler.Avalonia'">12.2.1</AvaloniaVersion>
     <SvgControlsVersion>12.0.0</SvgControlsVersion>
     <TextMateSharpVersion>2.0.0</TextMateSharpVersion>
   </PropertyGroup>
@@ -13,8 +13,8 @@
     <PackageVersion Include="Svg.Controls.Skia.Avalonia" Version="$(SvgControlsVersion)" />
     <PackageVersion Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageVersion Include="ClassicDiagnostics.Avalonia" Version="0.0.2-preview" />
-    <PackageVersion Include="Tmds.DBus.Protocol" Version="0.94.1" />
-    <PackageVersion Include="AngleSharp" Version="1.5.2" />
+    <PackageVersion Include="Tmds.DBus.Protocol" Version="0.95.2" />
+    <PackageVersion Include="AngleSharp" Version="1.11.1" />
   </ItemGroup>
   <ItemGroup Label="Avalonia">
     <PackageVersion Include="Avalonia" Version="$(AvaloniaVersion)" />
@@ -36,11 +36,11 @@
   </ItemGroup>
   <ItemGroup Label="Testing">
     <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
-    <PackageVersion Include="coverlet.collector" Version="10.1.0" />
+    <PackageVersion Include="coverlet.collector" Version="10.1.1" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.11.1" />
     <PackageVersion Include="NUnit" Version="5.0.0" />
     <PackageVersion Include="NUnit.Analyzers" Version="4.15.0" />
-    <PackageVersion Include="NUnit3TestAdapter" Version="6.3.1" />
+    <PackageVersion Include="NUnit3TestAdapter" Version="6.4.0" />
   </ItemGroup>
   <ItemGroup Label="ShadUI">
     <PackageVersion Include="Avalonia.Controls.ColorPicker" Version="$(AvaloniaVersion)" />

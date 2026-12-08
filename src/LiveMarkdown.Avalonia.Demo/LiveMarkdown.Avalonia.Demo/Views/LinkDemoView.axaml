@@ -50,15 +50,20 @@
         <StackPanel
           x:Name="ReferencePanel" Grid.Row="0"
           Grid.Column="2" Spacing="12">
-          <TextBlock FontSize="11" FontWeight="Bold" Opacity="0.6" Text="FILE REFERENCE"/>
+          <TextBlock
+            FontSize="11" FontWeight="Bold"
+            Opacity="0.6" Text="FILE REFERENCE"/>
           <Button
             x:Name="FileReference" Classes="Outline"
             HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
             Click="HandleFileReference">
             <StackPanel Spacing="4">
-              <StackPanel Orientation="Horizontal" Spacing="6">
-                <LucideIcon Kind="File" Size="14"/>
-                <TextBlock FontWeight="SemiBold" Text="File reference"/>
+              <StackPanel
+                Orientation="Horizontal" Spacing="6">
+                <TablerIcon
+                  Kind="File" Size="14"/>
+                <TextBlock
+                  FontWeight="SemiBold" Text="File reference"/>
               </StackPanel>
               <TextBlock
                 FontSize="12" Opacity="0.7"
