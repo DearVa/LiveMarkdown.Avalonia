@@ -150,6 +150,7 @@ public partial class MarkdownImage : MarkdownContentControl
 
     private AsyncImageLoadState _loadState = AsyncImageLoadState.None;
     private string? _revealedSource;
+    private bool _wasLoadingForCurrentSource;
     private CancellationTokenSource? _revealCts;
     private IPointer? _pressedPointer;
     private Point _pressedPoint;
@@ -168,6 +169,16 @@ public partial class MarkdownImage : MarkdownContentControl
         Content = Image;
 
         AddHandler(Button.ClickEvent, HandleTemplateButtonClick, RoutingStrategies.Bubble, handledEventsToo: true);
+    }
+
+    /// <summary>
+    /// Clears any cached entries for the current image source and restarts loading it.
+    /// </summary>
+    public void Reload()
+    {
+        _wasLoadingForCurrentSource = false;
+        _revealedSource = null;
+        AsyncImageLoader.Reload(Image);
     }
 
     /// <inheritdoc />
@@ -190,8 +201,15 @@ public partial class MarkdownImage : MarkdownContentControl
 
         if (change.Property == SourceProperty)
         {
+            _wasLoadingForCurrentSource = false;
             AsyncImageLoader.SetSource(Image, Source);
             LoadState = AsyncImageLoader.GetState(Image);
+            if (LoadState == AsyncImageLoadState.Loaded && !_wasLoadingForCurrentSource)
+            {
+                CancelRevealAnimation();
+                _revealedSource = Source;
+                Image.Opacity = 1;
+            }
         }
         else if (change.Property == IsLinkedProperty)
         {
@@ -285,6 +303,7 @@ public partial class MarkdownImage : MarkdownContentControl
         switch (state)
         {
             case AsyncImageLoadState.Loading:
+                _wasLoadingForCurrentSource = true;
                 CancelRevealAnimation();
                 if (!string.Equals(_revealedSource, Source, StringComparison.Ordinal))
                 {
@@ -293,8 +312,12 @@ public partial class MarkdownImage : MarkdownContentControl
                 break;
 
             case AsyncImageLoadState.Loaded:
-                if (string.Equals(_revealedSource, Source, StringComparison.Ordinal))
+                var shouldAnimate = _wasLoadingForCurrentSource;
+                _wasLoadingForCurrentSource = false;
+                if (!shouldAnimate || string.Equals(_revealedSource, Source, StringComparison.Ordinal))
                 {
+                    CancelRevealAnimation();
+                    _revealedSource = Source;
                     Image.Opacity = 1;
                     return;
                 }
@@ -311,6 +334,7 @@ public partial class MarkdownImage : MarkdownContentControl
                 break;
 
             default:
+                _wasLoadingForCurrentSource = false;
                 CancelRevealAnimation();
                 _revealedSource = null;
                 Image.Opacity = 1;

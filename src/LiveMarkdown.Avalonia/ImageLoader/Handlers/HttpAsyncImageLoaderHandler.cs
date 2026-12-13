@@ -9,8 +9,10 @@ namespace LiveMarkdown.Avalonia;
 /// <param name="httpClient">The HTTP client used to send image requests.</param>
 public class HttpAsyncImageLoaderHandler(HttpClient httpClient) : AsyncImageLoaderHandler
 {
+    private SemaphoreSlim? _concurrencySemaphore = new(8, 8);
+
     /// <summary>
-    /// Gets a shared HTTP image loader handler using a redirect-enabled <see cref="HttpClient"/>.
+    /// Gets a shared HTTP image loader handler using a pooled, redirect-enabled <see cref="HttpClient"/>.
     /// </summary>
     public static HttpAsyncImageLoaderHandler Shared { get; } = new();
 
@@ -23,16 +25,56 @@ public class HttpAsyncImageLoaderHandler(HttpClient httpClient) : AsyncImageLoad
     /// </summary>
     public bool EnableConditionalRequests { get; set; } = true;
 
-    private HttpAsyncImageLoaderHandler() : this(new HttpClient(new HttpClientHandler { AllowAutoRedirect = true })) { }
+    /// <summary>
+    /// Gets or sets the maximum number of concurrent HTTP image requests allowed by this handler.
+    /// Set to 0 or a negative value to disable concurrency throttling. The default is 8.
+    /// </summary>
+    public int MaxConcurrentRequests
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            _concurrencySemaphore = value > 0 ? new SemaphoreSlim(value, value) : null;
+        }
+    } = 8;
+
+    /// <summary>
+    /// Gets or sets the maximum allowed response body size in bytes.
+    /// Set to 0 or a negative value to disable the size limit. The default is 32 MiB.
+    /// </summary>
+    public long MaxResponseSizeBytes { get; set; } = 32L * 1024L * 1024L;
+
+    /// <summary>
+    /// Gets or sets an optional per-request timeout enforced in addition to any caller cancellation token
+    /// and the underlying <see cref="HttpClient.Timeout"/>.
+    /// </summary>
+    public TimeSpan? RequestTimeout { get; set; }
+
+    private HttpAsyncImageLoaderHandler() : this(CreateDefaultHttpClient()) { }
+
+    private static HttpClient CreateDefaultHttpClient() =>
+        new(
+            new SocketsHttpHandler
+            {
+                AllowAutoRedirect = true,
+                MaxConnectionsPerServer = 6,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+                AutomaticDecompression = DecompressionMethods.All
+            })
+        {
+            Timeout = TimeSpan.FromSeconds(20)
+        };
 
     /// <inheritdoc/>
     public override async Task<Stream> LoadAsync(Uri uri, CancellationToken cancellationToken)
     {
-        await using var response = await LoadAsync(uri, null, cancellationToken);
+        await using var response = await LoadAsync(uri, null, cancellationToken).ConfigureAwait(false);
         if (response.Stream is null) return Stream.Null;
 
         var memoryStream = new MemoryStream();
-        await response.Stream.CopyToAsync(memoryStream, cancellationToken);
+        await response.Stream.CopyToAsync(memoryStream, cancellationToken).ConfigureAwait(false);
         memoryStream.Position = 0;
         return memoryStream;
     }
@@ -45,32 +87,68 @@ public class HttpAsyncImageLoaderHandler(HttpClient httpClient) : AsyncImageLoad
     {
         if (uri.Scheme != "http" && uri.Scheme != "https") throw new NotSupportedException("Only HTTP and HTTPS URIs are supported.");
 
-        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-        ApplyValidators(request, cachedMetadata);
-
-        var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        var metadata = CreateMetadata(uri, response);
-
-        if (response.StatusCode == HttpStatusCode.NotModified)
+        CancellationTokenSource? timeoutCts = null;
+        var effectiveToken = cancellationToken;
+        if (RequestTimeout is { } timeout && timeout > TimeSpan.Zero)
         {
-            response.Dispose();
-            return AsyncImageLoaderResponse.NotModified(metadata);
+            timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(timeout);
+            effectiveToken = timeoutCts.Token;
         }
 
+        var semaphore = _concurrencySemaphore;
+        var semaphoreAcquired = false;
+        if (semaphore is not null)
+        {
+            try
+            {
+                await semaphore.WaitAsync(effectiveToken).ConfigureAwait(false);
+                semaphoreAcquired = true;
+            }
+            catch
+            {
+                timeoutCts?.Dispose();
+                throw;
+            }
+        }
+
+        HttpResponseMessage? response = null;
         try
         {
+            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            ApplyValidators(request, cachedMetadata);
+
+            response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, effectiveToken).ConfigureAwait(false);
+            var metadata = CreateMetadata(uri, response);
+
+            if (response.StatusCode == HttpStatusCode.NotModified)
+            {
+                response.Dispose();
+                timeoutCts?.Dispose();
+                if (semaphoreAcquired && semaphore is not null) semaphore.Release();
+                return AsyncImageLoaderResponse.NotModified(metadata);
+            }
+
+            if (MaxResponseSizeBytes > 0 &&
+                response.Content.Headers.ContentLength is { } contentLength &&
+                contentLength > MaxResponseSizeBytes)
+            {
+                throw new InvalidOperationException(
+                    $"Image response size ({contentLength} bytes) exceeds MaxResponseSizeBytes ({MaxResponseSizeBytes} bytes).");
+            }
+
             response.EnsureSuccessStatusCode();
 
-#if NETSTANDARD2_0
-            var stream = await response.Content.ReadAsStreamAsync();
-#else
-            var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-#endif
-            return AsyncImageLoaderResponse.FromStream(stream, metadata, response);
+            var rawStream = await response.Content.ReadAsStreamAsync(effectiveToken).ConfigureAwait(false);
+            var stream = MaxResponseSizeBytes > 0 ? new BoundedReadStream(rawStream, MaxResponseSizeBytes) : rawStream;
+            var owner = new ResponseResourceOwner(response, semaphoreAcquired ? semaphore : null, timeoutCts);
+            return AsyncImageLoaderResponse.FromStream(stream, metadata, owner);
         }
         catch
         {
-            response.Dispose();
+            response?.Dispose();
+            timeoutCts?.Dispose();
+            if (semaphoreAcquired && semaphore is not null) semaphore.Release();
             throw;
         }
     }
@@ -125,5 +203,87 @@ public class HttpAsyncImageLoaderHandler(HttpClient httpClient) : AsyncImageLoad
         }
 
         return metadata;
+    }
+
+    private sealed class ResponseResourceOwner(
+        HttpResponseMessage response,
+        SemaphoreSlim? semaphore,
+        CancellationTokenSource? timeoutCts) : IDisposable
+    {
+        private HttpResponseMessage? _response = response;
+        private SemaphoreSlim? _semaphore = semaphore;
+        private CancellationTokenSource? _timeoutCts = timeoutCts;
+
+        public void Dispose()
+        {
+            Interlocked.Exchange(ref _response, null)?.Dispose();
+            Interlocked.Exchange(ref _timeoutCts, null)?.Dispose();
+            Interlocked.Exchange(ref _semaphore, null)?.Release();
+        }
+    }
+
+    private sealed class BoundedReadStream(Stream inner, long maxBytes) : Stream
+    {
+        private long _bytesRead;
+
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => _bytesRead;
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() => inner.Flush();
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var read = inner.Read(buffer, offset, count);
+            TrackBytesRead(read);
+            return read;
+        }
+
+        public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            var read = await inner.ReadAsync(buffer, offset, count, cancellationToken).ConfigureAwait(false);
+            TrackBytesRead(read);
+            return read;
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var read = await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            TrackBytesRead(read);
+            return read;
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) inner.Dispose();
+            base.Dispose(disposing);
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            await inner.DisposeAsync().ConfigureAwait(false);
+            await base.DisposeAsync().ConfigureAwait(false);
+        }
+
+        private void TrackBytesRead(int read)
+        {
+            if (read <= 0) return;
+
+            _bytesRead += read;
+            if (_bytesRead > maxBytes)
+            {
+                throw new InvalidOperationException($"Image response stream exceeded MaxResponseSizeBytes ({maxBytes} bytes).");
+            }
+        }
     }
 }
