@@ -20,7 +20,7 @@ namespace LiveMarkdown.Avalonia.Tests;
 [NonParallelizable]
 public class MarkdownPointerSelectionTests
 {
-    private HeadlessUnitTestSession session = null!;
+    private HeadlessUnitTestSession session = HeadlessSession.Current;
 
     [OneTimeSetUp]
     public void StartSession()

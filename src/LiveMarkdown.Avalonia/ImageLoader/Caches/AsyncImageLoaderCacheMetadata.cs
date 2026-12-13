@@ -156,11 +156,7 @@ public class AsyncImageLoaderCacheMetadata
     /// <param name="key">The property key.</param>
     /// <returns>The stored value, or null when the key is absent.</returns>
     public string? GetProperty(string key) =>
-#if NETSTANDARD2_0
-        Properties.TryGetValue(key, out var value) ? value : null;
-#else
         Properties.GetValueOrDefault(key);
-#endif
 
     /// <summary>
     /// Sets or removes an extension property value.

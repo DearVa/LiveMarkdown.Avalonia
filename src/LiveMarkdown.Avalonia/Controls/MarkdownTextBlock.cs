@@ -1745,7 +1745,7 @@ public partial class MarkdownTextBlock : SelectableTextBlock
                         var runEnd = runStart + runLength;
                         if (runStart < 0 || runEnd > text.Length)
                         {
-                            layout = null!;
+                            layout = null;
                             return false;
                         }
 
@@ -1794,7 +1794,7 @@ public partial class MarkdownTextBlock : SelectableTextBlock
             {
                 if (run.Start != expectedStart)
                 {
-                    layout = null!;
+                    layout = null;
                     return false;
                 }
 
@@ -1803,7 +1803,7 @@ public partial class MarkdownTextBlock : SelectableTextBlock
 
             if (expectedStart != text.Length || leftmostRun is null || rightmostRun is null)
             {
-                layout = null!;
+                layout = null;
                 return false;
             }
 

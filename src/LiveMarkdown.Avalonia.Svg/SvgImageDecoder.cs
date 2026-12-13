@@ -58,12 +58,7 @@ public class SvgImageDecoder : IImageDecoder
         if (uri.ToString().EndsWith(".svg", StringComparison.OrdinalIgnoreCase)) return true;
 
         var buffer = new byte[32];
-#if NETSTANDARD2_0
-        var bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length, cancellationToken);
-#else
         var bytesRead = await stream.ReadAsync(buffer, cancellationToken);
-#endif
-
         if (bytesRead == 0) return false;
 
         // Check for null bytes which strongly indicate non-text binary data (like PNG/JPG)

@@ -259,7 +259,7 @@ public class MindmapRenderer : MermaidRenderer
         // First compute bidirectional horizontal layout; transpose to vertical top-down if extremely wide
         ComputeHorizontalTreeSizes(rootBox, siblingGap);
         var nodes = new List<PlacedNode>();
-        var edges = new List<PlacedEdge>();
+        var edges = new List<PendingEdge>();
         PlaceBidirectional(rootBox, levelGap, siblingGap, nodes, edges);
 
         NormalizeBounds(nodes, out var flatW, out var flatH);
@@ -297,11 +297,10 @@ public class MindmapRenderer : MermaidRenderer
         var builtEdges = new List<PlacedEdge>(edges.Count);
         foreach (var edge in edges)
         {
-            var geo = CreateCurveGeometry(
-                new Point(edge.Start.X + dx, edge.Start.Y + dy),
-                new Point(edge.End.X + dx, edge.End.Y + dy),
-                edge.IsVertical);
-            builtEdges.Add(edge with { Geometry = geo });
+            var start = new Point(edge.Start.X + dx, edge.Start.Y + dy);
+            var end = new Point(edge.End.X + dx, edge.End.Y + dy);
+            var geo = CreateCurveGeometry(start, end, edge.IsVertical);
+            builtEdges.Add(new PlacedEdge(start, end, edge.IsVertical, edge.BranchIndex, geo));
         }
 
         return new MindmapLayout(
@@ -400,7 +399,7 @@ public class MindmapRenderer : MermaidRenderer
         double levelGap,
         double siblingGap,
         List<PlacedNode> nodes,
-        List<PlacedEdge> edges)
+        List<PendingEdge> edges)
     {
         var rightChildren = new List<MeasuredNode>();
         var leftChildren = new List<MeasuredNode>();
@@ -444,7 +443,7 @@ public class MindmapRenderer : MermaidRenderer
         double levelGap,
         double siblingGap,
         List<PlacedNode> nodes,
-        List<PlacedEdge> edges)
+        List<PendingEdge> edges)
     {
         var y = (centerHeight - groupExtent) / 2;
         foreach (var child in children)
@@ -462,7 +461,7 @@ public class MindmapRenderer : MermaidRenderer
             var end = direction > 0
                 ? new Point(childRect.Left, childRect.Center.Y)
                 : new Point(childRect.Right, childRect.Center.Y);
-            edges.Add(new PlacedEdge(start, end, false, child.BranchIndex, null!));
+            edges.Add(new PendingEdge(start, end, false, child.BranchIndex));
 
             PlaceSubtreeHorizontal(child, childRect, y, direction, levelGap, siblingGap, nodes, edges);
             y += child.SubtreeExtent + siblingGap;
@@ -477,7 +476,7 @@ public class MindmapRenderer : MermaidRenderer
         double levelGap,
         double siblingGap,
         List<PlacedNode> nodes,
-        List<PlacedEdge> edges)
+        List<PendingEdge> edges)
     {
         if (parent.Children.Count == 0)
         {
@@ -502,7 +501,7 @@ public class MindmapRenderer : MermaidRenderer
             var end = direction > 0
                 ? new Point(childRect.Left, childRect.Center.Y)
                 : new Point(childRect.Right, childRect.Center.Y);
-            edges.Add(new PlacedEdge(start, end, false, child.BranchIndex, null!));
+            edges.Add(new PendingEdge(start, end, false, child.BranchIndex));
 
             PlaceSubtreeHorizontal(child, childRect, y, direction, levelGap, siblingGap, nodes, edges);
             y += child.SubtreeExtent + siblingGap;
@@ -538,7 +537,7 @@ public class MindmapRenderer : MermaidRenderer
         double levelGap,
         double siblingGap,
         List<PlacedNode> nodes,
-        List<PlacedEdge> edges)
+        List<PendingEdge> edges)
     {
         var rect = new Rect(blockLeft + (node.SubtreeExtent - node.Width) / 2, topY, node.Width, node.Height);
         nodes.Add(node.ToPlaced(rect));
@@ -556,12 +555,11 @@ public class MindmapRenderer : MermaidRenderer
         {
             PlaceVertical(child, x, childY, levelGap, siblingGap, nodes, edges);
             var childRect = nodes.First(n => ReferenceEquals(n.Source, child)).Bounds;
-            edges.Add(new PlacedEdge(
+            edges.Add(new PendingEdge(
                 new Point(rect.Center.X, rect.Bottom),
                 new Point(childRect.Center.X, childRect.Top),
                 true,
-                child.BranchIndex,
-                null!));
+                child.BranchIndex));
             x += child.SubtreeExtent + siblingGap;
         }
     }
@@ -749,6 +747,12 @@ public class MindmapRenderer : MermaidRenderer
         double FontSize,
         Thickness TextInset,
         Rect Bounds);
+
+    private readonly record struct PendingEdge(
+        Point Start,
+        Point End,
+        bool IsVertical,
+        int BranchIndex);
 
     private readonly record struct PlacedEdge(
         Point Start,

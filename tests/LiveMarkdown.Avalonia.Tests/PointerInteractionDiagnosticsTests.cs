@@ -11,7 +11,7 @@ namespace LiveMarkdown.Avalonia.Tests;
 [NonParallelizable]
 public sealed class PointerInteractionDiagnosticsTests
 {
-    private HeadlessUnitTestSession session = null!;
+    private HeadlessUnitTestSession session = HeadlessSession.Current;
 
     [SetUp]
     public void SetUp()

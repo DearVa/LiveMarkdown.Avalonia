@@ -31,17 +31,12 @@ public class DataUrlAsyncImageLoaderHandler : AsyncImageLoaderHandler
 
         if (header.EndsWith(";base64", StringComparison.OrdinalIgnoreCase))
         {
-#if NETSTANDARD2_0
-            var bytes = Convert.FromBase64CharArray(payload.ToArray(), 0, payload.Length);
-            return Task.FromResult<Stream>(new MemoryStream(bytes));
-#else
             var bufferSize = payload.Length * 3 / 4;
             var buffer = new byte[bufferSize];
 
             return Convert.TryFromBase64Chars(payload, buffer, out var bytesWritten) ?
                 Task.FromResult<Stream>(new MemoryStream(buffer, 0, bytesWritten)) :
                 throw new FormatException("Invalid Base64 data in Data URL.");
-#endif
         }
 
         {

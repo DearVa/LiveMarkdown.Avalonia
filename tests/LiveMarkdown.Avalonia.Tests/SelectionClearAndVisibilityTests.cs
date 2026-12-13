@@ -17,7 +17,7 @@ namespace LiveMarkdown.Avalonia.Tests;
 [NonParallelizable]
 public class SelectionClearAndVisibilityTests
 {
-    private HeadlessUnitTestSession session = null!;
+    private HeadlessUnitTestSession session = HeadlessSession.Current;
 
     [OneTimeSetUp]
     public void StartSession() => session = HeadlessSession.Current;

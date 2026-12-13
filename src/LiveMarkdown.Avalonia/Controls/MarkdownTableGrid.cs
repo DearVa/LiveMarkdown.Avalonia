@@ -179,9 +179,7 @@ public class MarkdownTableGrid : Panel
 
         MeasureMatrixColumns(_colWidths, _rowHeights, out var totalWidth, out var totalHeight);
 
-        var targetWidth = double.IsFinite(availableSize.Width)
-            ? availableSize.Width
-            : MatrixViewportWidth;
+        var targetWidth = double.IsFinite(availableSize.Width) ? availableSize.Width : MatrixViewportWidth;
 
         if (StretchColumnsToFit &&
             double.IsFinite(targetWidth) &&
@@ -215,18 +213,16 @@ public class MarkdownTableGrid : Panel
         rowHeights.Clear();
         colWidths.Clear();
 
-        var maxColWidth = MaxColumnWidth > 0 && double.IsFinite(MaxColumnWidth)
-            ? MaxColumnWidth
-            : double.PositiveInfinity;
+        var maxColWidth = MaxColumnWidth > 0 && double.IsFinite(MaxColumnWidth) ? MaxColumnWidth : double.PositiveInfinity;
 
         // Pass 1: Measure all children with MaxColumnWidth constraint so wide cells wrap cleanly.
         foreach (var child in Children)
         {
             if (child == null) continue;
             var colSpan = Math.Max(1, Grid.GetColumnSpan(child));
-            var constraint = colSpan == 1
-                ? new Size(maxColWidth, double.PositiveInfinity)
-                : new Size(double.PositiveInfinity, double.PositiveInfinity);
+            var constraint = colSpan == 1 ?
+                new Size(maxColWidth, double.PositiveInfinity) :
+                new Size(double.PositiveInfinity, double.PositiveInfinity);
             child.Measure(constraint);
         }
 
@@ -273,11 +269,7 @@ public class MarkdownTableGrid : Panel
                 for (var i = 0; i < colSpan; i++)
                 {
                     var targetCol = col + i;
-#if NETSTANDARD2_0
-                    if (!colWidths.ContainsKey(targetCol)) colWidths[targetCol] = 0;
-#else
                     colWidths.TryAdd(targetCol, 0);
-#endif
                     currentSpannedWidth += colWidths[targetCol];
                 }
 
@@ -298,11 +290,7 @@ public class MarkdownTableGrid : Panel
                 for (var i = 0; i < rowSpan; i++)
                 {
                     var targetRow = row + i;
-#if NETSTANDARD2_0
-                    if (!rowHeights.ContainsKey(targetRow)) rowHeights[targetRow] = 0;
-#else
                     rowHeights.TryAdd(targetRow, 0);
-#endif
                     currentSpannedHeight += rowHeights[targetRow];
                 }
 
@@ -324,9 +312,7 @@ public class MarkdownTableGrid : Panel
 
     private Size MeasureStacked(Size availableSize)
     {
-        var widthConstraint = double.IsFinite(availableSize.Width)
-            ? availableSize.Width
-            : MatrixViewportWidth;
+        var widthConstraint = double.IsFinite(availableSize.Width) ? availableSize.Width : MatrixViewportWidth;
 
         var totalHeight = 0d;
         var maxWidth = 0d;
@@ -364,9 +350,8 @@ public class MarkdownTableGrid : Panel
             var rowCells = _stackedRows[orderedRows[r]];
             rowCells.Sort(static (a, b) => Grid.GetColumn(a).CompareTo(Grid.GetColumn(b)));
 
-            for (var c = 0; c < rowCells.Count; c++)
+            foreach (var cell in rowCells)
             {
-                var cell = rowCells[c];
                 cell.Measure(new Size(widthConstraint, double.PositiveInfinity));
                 totalHeight += cell.DesiredSize.Height;
                 maxWidth = Math.Max(maxWidth, cell.DesiredSize.Width);
@@ -417,16 +402,10 @@ public class MarkdownTableGrid : Panel
             var col = Grid.GetColumn(child);
             var rowSpan = Math.Max(1, Grid.GetRowSpan(child));
             var colSpan = Math.Max(1, Grid.GetColumnSpan(child));
-
-#if NETSTANDARD2_0
-            var x = colOffsets.TryGetValue(col, out var startX) ? startX : 0;
-            var y = rowOffsets.TryGetValue(row, out var startY) ? startY : 0;
-#else
             var x = colOffsets.GetValueOrDefault(col, 0);
             var y = rowOffsets.GetValueOrDefault(row, 0);
-#endif
-
             var w = (colSpan - 1) * ColumnSpacing;
+
             for (var i = 0; i < colSpan; i++)
             {
                 if (_colWidths.TryGetValue(col + i, out var cw)) w += cw;
@@ -466,9 +445,8 @@ public class MarkdownTableGrid : Panel
             }
 
             var rowCells = _stackedRows[orderedRows[r]];
-            for (var c = 0; c < rowCells.Count; c++)
+            foreach (var cell in rowCells)
             {
-                var cell = rowCells[c];
                 var height = cell.DesiredSize.Height;
                 cell.Arrange(new Rect(0, y, finalSize.Width, height));
                 y += height;

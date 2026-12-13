@@ -16,7 +16,7 @@ namespace LiveMarkdown.Avalonia.Tests;
 [NonParallelizable]
 public class CodeInlineHitTestTests
 {
-    private HeadlessUnitTestSession session = null!;
+    private HeadlessUnitTestSession session = HeadlessSession.Current;
 
     [OneTimeSetUp]
     public void StartSession() => session = HeadlessSession.Current;
