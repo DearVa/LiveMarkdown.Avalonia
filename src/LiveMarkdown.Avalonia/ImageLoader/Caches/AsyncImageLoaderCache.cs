@@ -1,10 +1,17 @@
 using System.ComponentModel;
+using Avalonia.Media;
 
 namespace LiveMarkdown.Avalonia;
 
 /// <summary>
-/// Abstract base class for asynchronous image loader caches.
+/// Abstract base class for asynchronous image loader caches storing encoded image bytes and HTTP metadata (level-2 cache).
 /// </summary>
+/// <remarks>
+/// <see cref="AsyncImageLoaderCache"/> stores raw encoded byte streams and HTTP validation metadata asynchronously
+/// (for example in RAM or on disk) via <see cref="AsyncImageLoader.CacheProperty"/> / <see cref="AsyncImageLoader.DefaultCache"/>.
+/// For synchronous in-memory level-1 caching of already decoded <see cref="IImage"/> instances on the UI thread,
+/// see <see cref="IDecodedImageCache"/> (<see cref="AsyncImageLoader.DecodedCacheProperty"/> / <see cref="AsyncImageLoader.DefaultDecodedCache"/>).
+/// </remarks>
 [TypeConverter(typeof(AsyncImageLoaderCacheTypeConverter))]
 public abstract class AsyncImageLoaderCache
 {

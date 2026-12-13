@@ -159,21 +159,31 @@ public static class AsyncImageLoader
     public static IReadOnlyCollection<IImageDecoder> DefaultDecoders { get; set; } = [DefaultBitmapDecoder.Shared];
 
     /// <summary>
-    /// Gets or sets the maximum total estimated byte budget of the in-memory decoded bitmap cache.
-    /// Set to 0 or a negative value to disable the decoded bitmap cache. The default is 64 MiB.
+    /// Attached property for the in-memory level-1 decoded image cache.
+    /// When null, <see cref="DefaultDecodedCache"/> is used.
     /// </summary>
-    public static long MaxDecodedCacheSizeBytes
-    {
-        get;
-        set
-        {
-            field = value;
-            lock (DecodedCacheLock)
-            {
-                TrimDecodedCacheLocked();
-            }
-        }
-    } = 64L * 1024L * 1024L;
+    public static readonly AttachedProperty<IDecodedImageCache?> DecodedCacheProperty =
+        AvaloniaProperty.RegisterAttached<Image, AvaloniaObject, IDecodedImageCache?>(
+            "DecodedCache",
+            inherits: true);
+
+    /// <summary>
+    /// Sets the level-1 decoded image cache for an <see cref="AvaloniaObject"/> scope.
+    /// Because the property inherits down the tree, setting it on a container applies to descendant images.
+    /// </summary>
+    public static void SetDecodedCache(AvaloniaObject obj, IDecodedImageCache? value) => obj.SetValue(DecodedCacheProperty, value);
+
+    /// <summary>
+    /// Gets the level-1 decoded image cache effective for the target object.
+    /// </summary>
+    public static IDecodedImageCache? GetDecodedCache(AvaloniaObject obj) => obj.GetValue(DecodedCacheProperty);
+
+    /// <summary>
+    /// Gets or sets the default level-1 decoded image cache used when an image does not specify one.
+    /// Defaults to <see langword="null"/> (no persistent in-memory decoded cache);
+    /// assign <see cref="LruDecodedImageCache.Shared"/> or <see cref="WeakDecodedImageCache.Shared"/> to enable it globally.
+    /// </summary>
+    public static IDecodedImageCache? DefaultDecodedCache { get; set; }
 
     /// <summary>
     /// Gets or sets the initial cooldown duration for the negative failure cache before
@@ -189,7 +199,6 @@ public static class AsyncImageLoader
     public static TimeSpan MaxFailureCooldown { get; set; } = TimeSpan.FromMinutes(5);
 
     private const int MaxFailureCacheEntries = 1024;
-    private const int MinimumEstimatedBitmapBytes = 1024;
 
     private static readonly Dictionary<Image, (Task task, CancellationTokenSource cts)> ImageLoadTasks = new();
     private static readonly ConditionalWeakTable<Image, ImageLifecycleState> LifecycleStates = new();
@@ -208,32 +217,24 @@ public static class AsyncImageLoader
 #endif
     private static readonly Dictionary<FetchKey, FailureEntry> FailureCache = new();
 
-#if NET10_0_OR_GREATER
-    private static readonly Lock DecodedCacheLock = new();
-#else
-    private static readonly object DecodedCacheLock = new();
-#endif
-    private static readonly Dictionary<DecodedCacheKey, LinkedListNode<DecodedCacheNode>> DecodedCacheMap = new();
-    private static readonly LinkedList<DecodedCacheNode> DecodedCacheLru = new();
-    private static long _decodedCacheTotalBytes;
-
     static AsyncImageLoader()
     {
         SourceProperty.Changed.AddClassHandler<Image>(HandleSourceChanged);
     }
 
     /// <summary>
-    /// Clears any cached failure and decoded bitmap entries for the image's current source
+    /// Clears any cached failure and decoded cache entries for the image's current source
     /// and restarts loading it. Must be called on the UI thread.
     /// </summary>
     /// <param name="image">The target image control to reload.</param>
     public static void Reload(Image image)
     {
         var source = GetSource(image);
+        var decodedCache = GetDecodedCache(image) ?? DefaultDecodedCache;
         if (Uri.TryCreate(source, UriKind.RelativeOrAbsolute, out var uri))
         {
             ClearFailureCache(uri);
-            ClearDecodedCache(uri);
+            decodedCache?.Remove(uri);
         }
 
         if (ImageLoadTasks.Remove(image, out var pair))
@@ -274,40 +275,6 @@ public static class AsyncImageLoader
             foreach (var key in toRemove)
             {
                 FailureCache.Remove(key);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Clears in-memory decoded bitmap cache entries for a specific URI, or for all URIs when <paramref name="uri"/> is null.
-    /// </summary>
-    /// <param name="uri">The URI to clear from the decoded cache, or null to clear all entries.</param>
-    public static void ClearDecodedCache(Uri? uri = null)
-    {
-        lock (DecodedCacheLock)
-        {
-            if (uri is null)
-            {
-                DecodedCacheMap.Clear();
-                DecodedCacheLru.Clear();
-                _decodedCacheTotalBytes = 0;
-                return;
-            }
-
-            List<DecodedCacheKey>? toRemove = null;
-            foreach (var key in DecodedCacheMap.Keys)
-            {
-                if (!key.Uri.Equals(uri)) continue;
-                toRemove ??= new List<DecodedCacheKey>();
-                toRemove.Add(key);
-            }
-
-            if (toRemove is null) return;
-            foreach (var key in toRemove)
-            {
-                if (!DecodedCacheMap.Remove(key, out var node)) continue;
-                DecodedCacheLru.Remove(node);
-                _decodedCacheTotalBytes -= node.Value.EstimatedBytes;
             }
         }
     }
@@ -385,15 +352,15 @@ public static class AsyncImageLoader
 
         var decoders = GetDecoders(sender) ?? DefaultDecoders;
         var cache = GetCache(sender) ?? DefaultCache;
+        var decodedCache = GetDecodedCache(sender) ?? DefaultDecodedCache;
         var fetchKey = new FetchKey(uri, handler, cache);
-        var decodedKey = new DecodedCacheKey(uri, handler, cache, decoders);
 
         if (!bypassCaches)
         {
-            if (TryGetDecodedBitmap(decodedKey, DateTimeOffset.UtcNow, out var cachedBitmap))
+            if (decodedCache is not null && decodedCache.TryGet(uri, out var cachedImage))
             {
-                sender.Source = cachedBitmap;
-                ApplySizeToContent(sender, cachedBitmap);
+                sender.Source = cachedImage;
+                ApplySizeToContent(sender, cachedImage);
                 SetState(sender, AsyncImageLoadState.Loaded);
                 return;
             }
@@ -408,7 +375,7 @@ public static class AsyncImageLoader
         }
 
         SetState(sender, AsyncImageLoadState.Loading);
-        var newPair = CreateLoadPair(sender, fetchKey, decodedKey, decoders);
+        var newPair = CreateLoadPair(sender, fetchKey, decodedCache, decoders);
         ImageLoadTasks.Add(sender, newPair);
     }
 
@@ -447,12 +414,12 @@ public static class AsyncImageLoader
     private static (Task task, CancellationTokenSource cts) CreateLoadPair(
         Image image,
         FetchKey fetchKey,
-        DecodedCacheKey decodedKey,
+        IDecodedImageCache? decodedCache,
         IReadOnlyCollection<IImageDecoder> decoders)
     {
         var cts = new CancellationTokenSource();
         var inFlight = AcquireInFlightFetch(fetchKey);
-        var task = Task.Run(() => LoadAndApplyAsync(image, fetchKey, decodedKey, decoders, inFlight, cts), CancellationToken.None);
+        var task = Task.Run(() => LoadAndApplyAsync(image, fetchKey, decodedCache, decoders, inFlight, cts), CancellationToken.None);
         return (task, cts);
     }
 
@@ -563,7 +530,7 @@ public static class AsyncImageLoader
     private static async Task LoadAndApplyAsync(
         Image image,
         FetchKey fetchKey,
-        DecodedCacheKey decodedKey,
+        IDecodedImageCache? decodedCache,
         IReadOnlyCollection<IImageDecoder> decoders,
         InFlightFetch inFlight,
         CancellationTokenSource cts)
@@ -585,7 +552,7 @@ public static class AsyncImageLoader
 
             if (fetchResult.Bytes is { Length: > 0 })
             {
-                if (TryGetDecodedBitmap(decodedKey, DateTimeOffset.UtcNow, out var alreadyDecoded))
+                if (decodedCache is not null && decodedCache.TryGet(fetchKey.Uri, out var alreadyDecoded))
                 {
                     result = alreadyDecoded;
                     ClearFailure(fetchKey);
@@ -619,9 +586,10 @@ public static class AsyncImageLoader
                             await fetchKey.Cache.SetAsync(fetchKey.Uri, cacheWriteStream, metadataToCache, cts.Token).ConfigureAwait(false);
                         }
 
-                        if (result is Bitmap bitmap)
+                        if (decodedCache is not null &&
+                            fetchResult.Metadata is not ({ NoStore: true } or { NoCache: true }))
                         {
-                            StoreDecodedBitmap(decodedKey, bitmap, fetchResult.Metadata);
+                            decodedCache.Set(fetchKey.Uri, result, fetchResult.Metadata?.ExpiresAt);
                         }
                     }
                     else
@@ -799,86 +767,6 @@ public static class AsyncImageLoader
         return null;
     }
 
-    private static bool TryGetDecodedBitmap(DecodedCacheKey key, DateTimeOffset now, out Bitmap? bitmap)
-    {
-        lock (DecodedCacheLock)
-        {
-            if (MaxDecodedCacheSizeBytes <= 0 || !DecodedCacheMap.TryGetValue(key, out var node))
-            {
-                bitmap = null;
-                return false;
-            }
-
-            if (node.Value.ExpiresAt is { } expiresAt && expiresAt <= now)
-            {
-                DecodedCacheMap.Remove(key);
-                DecodedCacheLru.Remove(node);
-                _decodedCacheTotalBytes -= node.Value.EstimatedBytes;
-                bitmap = null;
-                return false;
-            }
-
-            DecodedCacheLru.Remove(node);
-            DecodedCacheLru.AddFirst(node);
-            bitmap = node.Value.Bitmap;
-            return true;
-        }
-    }
-
-    private static void StoreDecodedBitmap(DecodedCacheKey key, Bitmap bitmap, AsyncImageLoaderCacheMetadata? metadata)
-    {
-        if (MaxDecodedCacheSizeBytes <= 0) return;
-        if (metadata is { NoStore: true } or { NoCache: true }) return;
-
-        var estimatedBytes = Math.Max(
-            MinimumEstimatedBitmapBytes,
-            (long)bitmap.PixelSize.Width * bitmap.PixelSize.Height * 4L);
-        if (estimatedBytes > MaxDecodedCacheSizeBytes) return;
-
-        var entry = new DecodedCacheNode(key, bitmap, estimatedBytes, metadata?.ExpiresAt);
-        lock (DecodedCacheLock)
-        {
-            if (MaxDecodedCacheSizeBytes <= 0) return;
-
-            if (DecodedCacheMap.TryGetValue(key, out var existingNode))
-            {
-                _decodedCacheTotalBytes -= existingNode.Value.EstimatedBytes;
-                existingNode.Value = entry;
-                DecodedCacheLru.Remove(existingNode);
-                DecodedCacheLru.AddFirst(existingNode);
-            }
-            else
-            {
-                var node = new LinkedListNode<DecodedCacheNode>(entry);
-                DecodedCacheMap.Add(key, node);
-                DecodedCacheLru.AddFirst(node);
-            }
-
-            _decodedCacheTotalBytes += estimatedBytes;
-            TrimDecodedCacheLocked();
-        }
-    }
-
-    private static void TrimDecodedCacheLocked()
-    {
-        var maxBytes = MaxDecodedCacheSizeBytes;
-        if (maxBytes <= 0)
-        {
-            DecodedCacheMap.Clear();
-            DecodedCacheLru.Clear();
-            _decodedCacheTotalBytes = 0;
-            return;
-        }
-
-        while (_decodedCacheTotalBytes > maxBytes && DecodedCacheLru.Last is { } last)
-        {
-            DecodedCacheLru.RemoveLast();
-            DecodedCacheMap.Remove(last.Value.Key);
-            _decodedCacheTotalBytes -= last.Value.EstimatedBytes;
-            // Never dispose evicted Bitmaps here because live Image controls may still reference them.
-        }
-    }
-
     private static bool TryIsFailureCached(FetchKey key, DateTimeOffset now)
     {
         if (InitialFailureCooldown <= TimeSpan.Zero) return false;
@@ -999,13 +887,6 @@ public static class AsyncImageLoader
 
     private readonly record struct FailureEntry(int FailureCount, DateTimeOffset RetryAfterUtc);
 
-    private readonly record struct DecodedCacheNode(
-        DecodedCacheKey Key,
-        Bitmap Bitmap,
-        long EstimatedBytes,
-        DateTimeOffset? ExpiresAt
-    );
-
     private readonly struct FetchKey(Uri uri, AsyncImageLoaderHandler handler, AsyncImageLoaderCache? cache) : IEquatable<FetchKey>
     {
         public Uri Uri { get; } = uri;
@@ -1024,56 +905,5 @@ public static class AsyncImageLoader
                 Uri,
                 RuntimeHelpers.GetHashCode(Handler),
                 Cache is null ? 0 : RuntimeHelpers.GetHashCode(Cache));
-    }
-
-    private readonly struct DecodedCacheKey(
-        Uri uri,
-        AsyncImageLoaderHandler handler,
-        AsyncImageLoaderCache? cache,
-        IReadOnlyCollection<IImageDecoder> decoders
-    ) : IEquatable<DecodedCacheKey>
-    {
-        private readonly AsyncImageLoaderHandler _handler = handler;
-        private readonly AsyncImageLoaderCache? _cache = cache;
-        private readonly IImageDecoder[] _decoders = decoders as IImageDecoder[] ?? decoders.ToArray();
-
-        public Uri Uri { get; } = uri;
-
-        public bool Equals(DecodedCacheKey other)
-        {
-            if (!Uri.Equals(other.Uri) ||
-                !ReferenceEquals(_handler, other._handler) ||
-                !ReferenceEquals(_cache, other._cache) ||
-                _decoders.Length != other._decoders.Length)
-            {
-                return false;
-            }
-
-            for (var i = 0; i < _decoders.Length; i++)
-            {
-                if (!ReferenceEquals(_decoders[i], other._decoders[i]))
-                {
-                    return false;
-                }
-            }
-
-            return true;
-        }
-
-        public override bool Equals(object? obj) => obj is DecodedCacheKey other && Equals(other);
-
-        public override int GetHashCode()
-        {
-            var hash = new HashCode();
-            hash.Add(Uri);
-            hash.Add(RuntimeHelpers.GetHashCode(_handler));
-            hash.Add(_cache is null ? 0 : RuntimeHelpers.GetHashCode(_cache));
-            foreach (var decoder in _decoders)
-            {
-                hash.Add(RuntimeHelpers.GetHashCode(decoder));
-            }
-
-            return hash.ToHashCode();
-        }
     }
 }

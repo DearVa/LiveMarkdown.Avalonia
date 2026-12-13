@@ -1,6 +1,7 @@
 using System.Net;
-using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
 using Avalonia.Controls;
+using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using NUnit.Framework;
@@ -15,7 +16,7 @@ public class AsyncImageLoaderTests
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
 
     private AsyncImageLoaderCache? _originalDefaultCache;
-    private long _originalMaxDecodedCacheSizeBytes;
+    private IDecodedImageCache? _originalDefaultDecodedCache;
     private TimeSpan _originalInitialFailureCooldown;
     private TimeSpan _originalMaxFailureCooldown;
 
@@ -23,15 +24,14 @@ public class AsyncImageLoaderTests
     public void SetUp()
     {
         _originalDefaultCache = AsyncImageLoader.DefaultCache;
-        _originalMaxDecodedCacheSizeBytes = AsyncImageLoader.MaxDecodedCacheSizeBytes;
+        _originalDefaultDecodedCache = AsyncImageLoader.DefaultDecodedCache;
         _originalInitialFailureCooldown = AsyncImageLoader.InitialFailureCooldown;
         _originalMaxFailureCooldown = AsyncImageLoader.MaxFailureCooldown;
 
         AsyncImageLoader.DefaultCache = null;
-        AsyncImageLoader.MaxDecodedCacheSizeBytes = 64L * 1024L * 1024L;
+        AsyncImageLoader.DefaultDecodedCache = null;
         AsyncImageLoader.InitialFailureCooldown = TimeSpan.FromSeconds(30);
         AsyncImageLoader.MaxFailureCooldown = TimeSpan.FromMinutes(5);
-        AsyncImageLoader.ClearDecodedCache();
         AsyncImageLoader.ClearFailureCache();
     }
 
@@ -39,10 +39,9 @@ public class AsyncImageLoaderTests
     public void TearDown()
     {
         AsyncImageLoader.DefaultCache = _originalDefaultCache;
-        AsyncImageLoader.MaxDecodedCacheSizeBytes = _originalMaxDecodedCacheSizeBytes;
+        AsyncImageLoader.DefaultDecodedCache = _originalDefaultDecodedCache;
         AsyncImageLoader.InitialFailureCooldown = _originalInitialFailureCooldown;
         AsyncImageLoader.MaxFailureCooldown = _originalMaxFailureCooldown;
-        AsyncImageLoader.ClearDecodedCache();
         AsyncImageLoader.ClearFailureCache();
     }
 
@@ -75,7 +74,7 @@ public class AsyncImageLoaderTests
         {
             Assert.That(handler.InvocationCount, Is.EqualTo(1));
             Assert.That(first.Source, Is.Not.Null);
-            Assert.That(second.Source, Is.SameAs(first.Source));
+            Assert.That(second.Source, Is.Not.Null);
         });
     });
 
@@ -270,6 +269,29 @@ public class AsyncImageLoaderTests
     });
 
     [Test]
+    public Task DefaultDecodedCache_IsNull_AndDoesNotCacheAcrossSequentialLoads() => Run(async () =>
+    {
+        Assert.That(_originalDefaultDecodedCache, Is.Null);
+
+        var handler = new FakeImageHandler((uri, _, _) =>
+            Task.FromResult(
+                AsyncImageLoaderResponse.FromStream(
+                    new MemoryStream(TinyPngBytes, writable: false),
+                    AsyncImageLoaderCacheMetadata.Create(uri))));
+
+        const string uri = "https://l1cache.test/disabled-by-default.png";
+        var first = CreateTestImage(handler);
+        AsyncImageLoader.SetSource(first, uri);
+        await WaitUntilAsync(() => AsyncImageLoader.GetState(first) == AsyncImageLoadState.Loaded);
+
+        var second = CreateTestImage(handler);
+        AsyncImageLoader.SetSource(second, uri);
+        await WaitUntilAsync(() => AsyncImageLoader.GetState(second) == AsyncImageLoadState.Loaded);
+
+        Assert.That(handler.InvocationCount, Is.EqualTo(2));
+    });
+
+    [Test]
     public Task DecodedBitmapCache_SecondImageResolvesSynchronouslyAndSkipsRevealAnimation() => Run(async () =>
     {
         var handler = new FakeImageHandler((uri, _, _) =>
@@ -287,6 +309,7 @@ public class AsyncImageLoaderTests
             Height = 300,
             Content = new StackPanel { Children = { first, second } }
         };
+        AsyncImageLoader.SetDecodedCache(window, new LruDecodedImageCache());
         window.Show();
         window.UpdateLayout();
 
@@ -314,6 +337,8 @@ public class AsyncImageLoaderTests
     [Test]
     public Task DecodedBitmapCache_RespectsNoStoreMetadata() => Run(async () =>
     {
+        AsyncImageLoader.DefaultDecodedCache = new LruDecodedImageCache();
+
         var handler = new FakeImageHandler((uri, _, _) =>
         {
             var metadata = AsyncImageLoaderCacheMetadata.Create(uri);
@@ -335,6 +360,90 @@ public class AsyncImageLoaderTests
 
         Assert.That(handler.InvocationCount, Is.EqualTo(2));
     });
+
+    [Test]
+    public void LruDecodedImageCache_EvictsLeastRecentlyUsedAndRespectsExpiration()
+    {
+        // A 1x1 bitmap uses MinimumEstimatedBytes (4096 B). Cap at 8192 B to hold at most 2 entries.
+        var cache = new LruDecodedImageCache(maxSizeBytes: 8192);
+        var uriA = new Uri("https://lru.test/a.png");
+        var uriB = new Uri("https://lru.test/b.png");
+        var uriC = new Uri("https://lru.test/c.png");
+        var uriExpired = new Uri("https://lru.test/expired.png");
+
+        using var bitmapA = CreateTinyBitmap();
+        using var bitmapB = CreateTinyBitmap();
+        using var bitmapC = CreateTinyBitmap();
+        using var bitmapExpired = CreateTinyBitmap();
+
+        cache.Set(uriA, bitmapA);
+        cache.Set(uriB, bitmapB);
+
+        // Touch A so B becomes least recently used.
+        Assert.That(cache.TryGet(uriA, out var hitA), Is.True);
+        Assert.That(hitA, Is.SameAs(bitmapA));
+
+        cache.Set(uriC, bitmapC);
+        Assert.Multiple(() =>
+        {
+            Assert.That(cache.TryGet(uriB, out _), Is.False);
+            Assert.That(cache.TryGet(uriA, out _), Is.True);
+            Assert.That(cache.TryGet(uriC, out _), Is.True);
+        });
+
+        // Expired entry is not returned.
+        cache.Set(uriExpired, bitmapExpired, DateTimeOffset.UtcNow.AddSeconds(-1));
+        Assert.That(cache.TryGet(uriExpired, out _), Is.False);
+
+        // Shrinking MaxSizeBytes to 0 clears existing entries.
+        cache.MaxSizeBytes = 0;
+        Assert.Multiple(() =>
+        {
+            Assert.That(cache.TryGet(uriA, out _), Is.False);
+            Assert.That(cache.TryGet(uriC, out _), Is.False);
+        });
+    }
+
+    [Test]
+    public void WeakDecodedImageCache_ReusesAliveImageAndReleasesUnreferencedEntries()
+    {
+        var cache = new WeakDecodedImageCache();
+        var uriAlive = new Uri("https://weak.test/alive.png");
+        var uriTransient = new Uri("https://weak.test/transient.png");
+        var uriExpired = new Uri("https://weak.test/expired.png");
+
+        using var aliveBitmap = CreateTinyBitmap();
+        cache.Set(uriAlive, aliveBitmap);
+        Assert.That(cache.TryGet(uriAlive, out var aliveHit), Is.True);
+        Assert.That(aliveHit, Is.SameAs(aliveBitmap));
+
+        using (var expiredBitmap = CreateTinyBitmap())
+        {
+            cache.Set(uriExpired, expiredBitmap, DateTimeOffset.UtcNow.AddSeconds(-1));
+            Assert.That(cache.TryGet(uriExpired, out _), Is.False);
+        }
+
+        StoreUnreferencedWeakBitmap(cache, uriTransient);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        Assert.That(cache.TryGet(uriTransient, out _), Is.False);
+        Assert.That(cache.TryGet(uriAlive, out _), Is.True);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void StoreUnreferencedWeakBitmap(WeakDecodedImageCache cache, Uri uri)
+    {
+        var transient = CreateTinyBitmap();
+        cache.Set(uri, transient);
+    }
+
+    private static Bitmap CreateTinyBitmap()
+    {
+        using var stream = new MemoryStream(TinyPngBytes, writable: false);
+        return new Bitmap(stream);
+    }
 
     [Test]
     public async Task HttpHandler_EnforcesMaxConcurrentRequestsAndMaxResponseSizeBytes()
